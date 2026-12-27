@@ -7,6 +7,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cerrno>
 #include <crypt.h>
 #include <algorithm>
@@ -2035,5 +2036,31 @@ void LogicSystem::MediaSignalResponseHandler(Operation&, Room& room, std::shared
         value["candidate"] = root["candidate"].asString();
         value["mid"] = root["mid"].asString();
         client_session->Send(ID_MEDIA_CANDIDATE_RESPONSE, value.toStyledString());
+        return;
+    }
+    if (signal_type == "quality") {
+        std::uint64_t meeting_id = 0;
+        if (!ReadUInt64Value(root["meeting_id"], meeting_id) ||
+            !root["sample_sequence"].isUInt64() || root["sample_sequence"].asUInt64() == 0 ||
+            !root["uid"].isInt() || !root["publisher_uid"].isInt() ||
+            root["publisher_uid"].asInt() <= 0 || !root["rtt_ms"].isNumeric() ||
+            !std::isfinite(root["rtt_ms"].asDouble()) || root["rtt_ms"].asDouble() < 0 ||
+            (root["media_type"] != "video" && root["media_type"] != "audio")) {
+            return;
+        }
+        const int uid = root["uid"].asInt();
+        // signal_id 已经定位到原客户端，再核对当前会话身份，避免迟到质量样本
+        // 在离会或重连后写入另一条连接。
+        if (client_session->GetMeetingId() != meeting_id ||
+            client_session->GetUserId() != uid) {
+            return;
+        }
+
+        value["meeting_id"] = std::to_string(meeting_id);
+        value["rtt_ms"] = root["rtt_ms"];
+        value["publisher_uid"] = root["publisher_uid"];
+        value["media_type"] = root["media_type"];
+        value["sample_sequence"] = root["sample_sequence"];
+        client_session->Send(ID_MEDIA_QUALITY_UPDATE, value.toStyledString());
     }
 }

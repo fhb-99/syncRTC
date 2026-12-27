@@ -120,6 +120,7 @@ function New-SourceSnapshot {
     $wslArchive = Get-WslValue @('wslpath', '-a', ($archivePath.Replace('\', '/')))
     $snapshotPaths = @('syncRTC-server/db/init/01-schema.sql')
     foreach ($name in $selectedServices) { $snapshotPaths += "syncRTC-server/$($serviceInfo[$name].Directory)" }
+    if ($selectedServices -contains 'media') { $snapshotPaths += 'syncRTC-common/media' }
     $tarArguments = @(
         '-d', $WslDistribution, '--', 'tar', '-C', $script:WslSourceRoot,
         '--exclude=.git', '--exclude=.env', '--exclude=.env.*',

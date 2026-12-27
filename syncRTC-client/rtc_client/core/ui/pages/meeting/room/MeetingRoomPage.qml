@@ -43,6 +43,12 @@ Item {
                                            ? mediaController.cameraEnabled : false
     readonly property bool localVideoAvailable: mediaController
                                                  ? mediaController.localVideoAvailable : false
+    readonly property string mediaQualityState: mediaController
+                                                 ? mediaController.mediaQualityState : "media_disabled"
+    readonly property real mediaRttMs: mediaController ? mediaController.mediaRttMs : -1
+    readonly property real mediaDelayMs: mediaController ? mediaController.mediaDelayMs : -1
+    readonly property int mediaRttAgeSeconds: mediaController
+                                                ? mediaController.mediaRttAgeSeconds : -1
 
     signal startMeetingRequested(string meetingId)
     signal endMeetingRequested(string meetingId)
@@ -86,6 +92,21 @@ Item {
         if (isHost)
             return "会议尚未开始，你可以开始会议"
         return "等待主持人开始会议"
+    }
+
+    function mediaNetworkText() {
+        if (mediaQualityState === "valid")
+            return "媒体链路 · " + Math.max(0, mediaRttAgeSeconds) + " 秒前"
+        if (mediaQualityState === "stale")
+            return "媒体 RTT 已过期 · " + Math.max(0, mediaRttAgeSeconds) + " 秒前"
+        if (mediaQualityState === "no_sample")
+            return "媒体 RTT 暂无样本"
+        return "媒体未启用"
+    }
+
+    function mediaMetricText(value) {
+        return isInProgress && mediaQualityState === "valid" && Number.isFinite(value) && value >= 0
+                ? Number(value).toFixed(0) + " ms" : "--"
     }
 
     function requestStartMeeting() {
@@ -517,12 +538,35 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            Text {
-                text: root.isInProgress
-                      ? (root.hasRealtimeMeetingData ? "网络状态已同步" : "网络状态待接入")
-                      : "聊天可用"
-                color: root.hasRealtimeMeetingData ? "#2563eb" : "#64748b"
-                font.pixelSize: 13
+            ColumnLayout {
+                spacing: 2
+
+                Text {
+                    objectName: "meetingNetworkStatus"
+                    text: root.isInProgress ? root.mediaNetworkText() : "媒体未启用"
+                    color: root.mediaQualityState === "valid" ? "#2563eb"
+                           : root.mediaQualityState === "stale" ? "#b45309" : "#64748b"
+                    font.pixelSize: 12
+                    font.bold: true
+                }
+
+                RowLayout {
+                    spacing: 12
+
+                    Text {
+                        objectName: "meetingMediaDelay"
+                        text: "单程估算 " + root.mediaMetricText(root.mediaDelayMs)
+                        color: "#475569"
+                        font.pixelSize: 12
+                    }
+
+                    Text {
+                        objectName: "meetingMediaRtt"
+                        text: "RTT " + root.mediaMetricText(root.mediaRttMs)
+                        color: "#475569"
+                        font.pixelSize: 12
+                    }
+                }
             }
         }
     }

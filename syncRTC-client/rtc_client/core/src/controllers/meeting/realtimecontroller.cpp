@@ -251,6 +251,18 @@ void RealtimeController::initHandlers()
         }
     });
 
+    m_handlers.insert(ID_MEDIA_QUALITY_UPDATE, [this](const QJsonObject &json) {
+        bool handled = false;
+        if (m_media) {
+            QMetaObject::invokeMethod(m_media, "applyMediaQuality",
+                                      Q_RETURN_ARG(bool, handled),
+                                      Q_ARG(QJsonObject, json));
+        }
+        if (!handled) {
+            qWarning() << "Media quality update invalid";
+        }
+    });
+
     m_handlers.insert(ID_AI_ASK_RESPONSE, [this](const QJsonObject &json) {
         const int error = json.value(QStringLiteral("error"))
                               .toInt(ErrorCodes::ERROR_JSON);

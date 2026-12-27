@@ -155,7 +155,14 @@ void LogicSystem::HandleLocalMediaSignal(const LocalMediaSignalEvent& event)
         return;
     }
 
-    if (response.signal_type != "candidate") {
+    if (response.signal_type == "quality") {
+        const auto publisher = room->GetPeer(response.publisher_uid);
+        const auto source = publisher ? publisher->GetSession() : nullptr;
+        if (!source || source->GetInstanceId() != response.publisher_session_id) {
+            return;
+        }
+    }
+    else if (response.signal_type != "candidate") {
         std::cout << "[media-local-sdp]"
                   << " meeting=" << response.meeting_id
                   << " uid=" << response.uid
@@ -169,9 +176,17 @@ void LogicSystem::HandleLocalMediaSignal(const LocalMediaSignalEvent& event)
     value["meeting_id"] = static_cast<Json::UInt64>(response.meeting_id);
     value["uid"] = response.uid;
     value["signal_type"] = response.signal_type;
-    value["sdp"] = response.sdp;
-    value["candidate"] = response.candidate;
-    value["mid"] = response.mid;
+    if (response.signal_type == "quality") {
+        value["rtt_ms"] = response.rtt_ms;
+        value["publisher_uid"] = response.publisher_uid;
+        value["media_type"] = response.media_type;
+        value["sample_sequence"] = static_cast<Json::UInt64>(response.sample_sequence);
+    }
+    else {
+        value["sdp"] = response.sdp;
+        value["candidate"] = response.candidate;
+        value["mid"] = response.mid;
+    }
     // 这里只入 UDS 发送队列。实际写入仍由 Session 的独立发送线程完成。
     signal_session->Send(value.toStyledString());
 }

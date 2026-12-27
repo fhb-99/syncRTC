@@ -1,5 +1,6 @@
 #include "mediasession.h"
 #include "../models/global.h"
+#include "MediaRttHandler.h"
 
 #include <qdebug.h>
 
@@ -9,6 +10,13 @@
 #include <rtc/rtc.h>
 #endif
 
+namespace {
+
+constexpr std::uint32_t VideoSsrc = 123456;
+constexpr std::uint32_t AudioSsrc = 654321;
+
+}
+
 MediaSession::MediaSession(QObject *parent)
     : QObject(parent)
 {
@@ -16,7 +24,8 @@ MediaSession::MediaSession(QObject *parent)
 
 MediaSession::~MediaSession() = default;
 
-void MediaSession::startMediaSession(const QString &meetingId)
+void MediaSession::startMediaSession(const QString &meetingId,
+                                     const std::function<void(double)> &onRtt)
 {
     m_meetingId = meetingId;
 
@@ -81,6 +90,10 @@ void MediaSession::startMediaSession(const QString &meetingId)
             // H264RtpDepacketizer 会去掉 RTP 头，并把同一个 RTP 时间戳下的单 NALU、STAP-A
             // 或 FU-A 分片重新组合成一帧 H.264 Annex-B 编码数据，再触发 onFrame。
             track->setMediaHandler(std::make_shared<rtc::H264RtpDepacketizer>());
+            // incomingChain 按链尾优先处理，RTT 处理器会先读取 SR 并回复 RR，
+            // 随后既有解包器继续处理 RTP，不改变编码帧接收路径。
+            track->chainMediaHandler(std::make_shared<syncrtc::MediaRttHandler>(
+                "syncRTC-client"));
             track->onFrame([this, publisherUid](rtc::binary frame, rtc::FrameInfo frameInfo) {
                 // 回调运行在 libdatachannel 的收包线程。QByteArray 在这里复制编码帧，
                 // 后续接收模块可以通过 Qt 队列连接把它安全地交给解码线程。
@@ -94,6 +107,8 @@ void MediaSession::startMediaSession(const QString &meetingId)
             // OpusRtpDepacketizer 去掉 RTP 头后，每次 onFrame 交出一个完整 Opus 编码帧。
             // 此处不做解码、播放或音画同步，只把编码帧继续交给客户端接收链路。
             track->setMediaHandler(std::make_shared<rtc::OpusRtpDepacketizer>());
+            track->chainMediaHandler(std::make_shared<syncrtc::MediaRttHandler>(
+                "syncRTC-client"));
             track->onFrame([this, publisherUid](rtc::binary frame, rtc::FrameInfo frameInfo) {
                 emit remoteAudioEncodedFrameReady(
                     publisherUid,
@@ -112,11 +127,11 @@ void MediaSession::startMediaSession(const QString &meetingId)
 
     rtc::Description::Video video("video");
     video.addH264Codec(96);
-    video.addSSRC(123456, "video", "syncRTC", "video");
+    video.addSSRC(VideoSsrc, "video", "syncRTC", "video");
 
     rtc::Description::Audio audio("audio");
     audio.addOpusCodec(111);
-    audio.addSSRC(654321, "audio", "syncRTC", "audio");
+    audio.addSSRC(AudioSsrc, "audio", "syncRTC", "audio");
 
     // 这两个Track属于客户端与MediaServer之间的PeerConnection。
     // addTrack把固定的编解码器、Payload Type和SSRC写入本地offer；MediaServer返回answer并完成ICE后，
@@ -124,6 +139,10 @@ void MediaSession::startMediaSession(const QString &meetingId)
     // offer/candidate仍由上层通过TcpMgr发给RealtimeServer，它们只是协商信令，不承载音视频数据。
     m_videoTrack = m_peerConnection->addTrack(video);
     m_audioTrack = m_peerConnection->addTrack(audio);
+    // 上行 RTP 每秒生成一次 SR；MediaServer 返回的 RR 只消费一次，
+    // 同一连接的音视频样本均作为“最新 RTT”交给上层，不做重复累加。
+    m_videoTrack->setMediaHandler(std::make_shared<syncrtc::MediaRttHandler>("syncRTC-client", onRtt));
+    m_audioTrack->setMediaHandler(std::make_shared<syncrtc::MediaRttHandler>("syncRTC-client", onRtt));
     m_peerConnection->setLocalDescription();
 }
 

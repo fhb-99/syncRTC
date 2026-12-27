@@ -8,11 +8,15 @@
 #include "render/remotevideorenderer.h"
 #include "../network/tcpmgr.h"
 
+#include <QCoreApplication>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QThread>
 #include <QVideoSink>
+
+#include <cmath>
 
 MediaController::MediaController(QObject *parent)
     : QObject{parent}
@@ -76,6 +80,12 @@ MediaController::MediaController(QObject *parent)
 
     connect(m_videoRenderer.get(), &RemoteVideoRenderer::localVideoAvailableChanged,
             this, &MediaController::localVideoAvailableChanged);
+
+    // SR 每秒最多产生一条，三秒没有新样本后标记为过期；界面刷新与 RTCP
+    // 报告产生相互独立，旧样本不会被重复计入。
+    m_mediaQualityTimer.setInterval(1000);
+    connect(&m_mediaQualityTimer, &QTimer::timeout,
+            this, &MediaController::refreshMediaRttState);
 }
 
 MediaController::~MediaController()
@@ -182,6 +192,27 @@ bool MediaController::applyMediaCandidate(const QJsonObject &json)
     return true;
 }
 
+bool MediaController::applyMediaQuality(const QJsonObject &json)
+{
+    const QString meetingId = json.value(QStringLiteral("meeting_id")).toString();
+    const double rttMs = json.value(QStringLiteral("rtt_ms")).toDouble(-1.0);
+    const qint64 sampleSequence = json.value(QStringLiteral("sample_sequence")).toInteger();
+    if (m_mediaStopped || json.value(QStringLiteral("error")).toInt(ErrorCodes::ERROR_JSON) !=
+            ErrorCodes::SUCCESS ||
+        meetingId.isEmpty() || meetingId != m_activeMeetingId ||
+        !std::isfinite(rttMs) || rttMs < 0.0 || sampleSequence <= 0) {
+        return false;
+    }
+
+    // 相同 MediaServer 会话只接受递增快照，避免控制通道中的迟到消息回退当前 RTT。
+    if (sampleSequence <= m_serverSampleSequence) {
+        return true;
+    }
+    m_serverSampleSequence = sampleSequence;
+    slotMediaRttUpdated(rttMs);
+    return true;
+}
+
 void MediaController::slotLocalOfferReady(const QString &meetingId, const QString &sdp)
 {
     if (m_mediaStopped) return;
@@ -280,6 +311,63 @@ void MediaController::slotVideoFrameCaptured(const QVideoFrame &frame)
     m_videoEncodeWorker->enqueueVideoFrame(frame);
 }
 
+void MediaController::slotMediaRttUpdated(double rttMs)
+{
+    if (m_mediaStopped || m_activeMeetingId.isEmpty() || !std::isfinite(rttMs) || rttMs < 0.0) {
+        return;
+    }
+    if (m_mediaQualityState == QStringLiteral("valid") &&
+        m_mediaRttFreshness.isValid() && m_mediaRttFreshness.elapsed() < 900) {
+        return;
+    }
+
+    m_mediaRttMs = rttMs;
+    m_mediaRttAgeSeconds = 0;
+    m_mediaQualityState = QStringLiteral("valid");
+    m_mediaRttFreshness.start();
+    emit mediaQualityChanged();
+}
+
+void MediaController::refreshMediaRttState()
+{
+    if (!m_mediaRttFreshness.isValid() ||
+        (m_mediaQualityState != QStringLiteral("valid") &&
+         m_mediaQualityState != QStringLiteral("stale"))) {
+        return;
+    }
+
+    const int ageSeconds = static_cast<int>(m_mediaRttFreshness.elapsed() / 1000);
+    const QString state = ageSeconds >= 3 ? QStringLiteral("stale")
+                                          : QStringLiteral("valid");
+    if (ageSeconds == m_mediaRttAgeSeconds && state == m_mediaQualityState) {
+        return;
+    }
+    m_mediaRttAgeSeconds = ageSeconds;
+    m_mediaQualityState = state;
+    emit mediaQualityChanged();
+}
+
+void MediaController::startMediaQualitySession(const QString &meetingId)
+{
+    if (meetingId == m_activeMeetingId && m_mediaQualityState != QStringLiteral("media_disabled")) {
+        return;
+    }
+    m_activeMeetingId = meetingId;
+    ++m_qualityGeneration;
+    m_mediaQualityTimer.start();
+    m_serverSampleSequence = 0;
+    resetMediaQuality(QStringLiteral("no_sample"));
+}
+
+void MediaController::resetMediaQuality(const QString &state)
+{
+    m_mediaQualityState = state;
+    m_mediaRttMs = -1.0;
+    m_mediaRttAgeSeconds = -1;
+    m_mediaRttFreshness.invalidate();
+    emit mediaQualityChanged();
+}
+
 void MediaController::requestOpenCamera(const QString &meetingId)
 {
     if (m_cameraEnabled) {
@@ -300,9 +388,18 @@ void MediaController::requestOpenCamera(const QString &meetingId)
     // 创建媒体会话并打开视频发送资格。阻塞等待仅覆盖一次会话初始化，不让首帧落到未创建
     // Track 的旧发送链路；SDP/ICE 仍然由信号异步交给主线程和 TcpMgr。
     m_mediaStopped = false;
+    startMediaQualitySession(meetingId);
+    // 库线程不访问 Qt 媒体对象。回主线程后再判断对象和会话，防止同会议退会重入时串样本。
+    const auto onRtt = [owner = QPointer<MediaController>(this), generation = m_qualityGeneration](double ms) {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [owner, generation, ms]() {
+            if (owner && owner->m_qualityGeneration == generation) {
+                owner->slotMediaRttUpdated(ms);
+            }
+        }, Qt::QueuedConnection);
+    };
     RtcTransportWorker *transportWorker = m_rtcTransportWorker;
-    QMetaObject::invokeMethod(transportWorker, [transportWorker, meetingId]() {
-        transportWorker->startMediaSession(meetingId);
+    QMetaObject::invokeMethod(transportWorker, [transportWorker, meetingId, onRtt]() {
+        transportWorker->startMediaSession(meetingId, onRtt);
         transportWorker->setVideoSendingEnabled(true);
     }, Qt::BlockingQueuedConnection);
     m_cameraEnabled = true;
@@ -377,6 +474,7 @@ void MediaController::requestCloseMicrophone()
 void MediaController::requestStopAll()
 {
     m_mediaStopped = true;
+    m_mediaQualityTimer.stop();
     // 两个编码线程停止确认后才释放 PeerConnection，避免它们继续向已关闭的传输线程提交 RTP。
     QMetaObject::invokeMethod(m_videoEncodeWorker, &VideoEncodeWorker::stop,
                               Qt::BlockingQueuedConnection);
@@ -388,6 +486,9 @@ void MediaController::requestStopAll()
     m_videoRenderer->clearFrames();
     // 离开会议后删除所有远端成员的接收上下文，避免下一次会议复用旧成员状态。
     m_remoteReceivers.clear();
+    m_activeMeetingId.clear();
+    m_serverSampleSequence = 0;
+    resetMediaQuality(QStringLiteral("media_disabled"));
 
     const bool cameraChanged = m_cameraEnabled;
     const bool microphoneChanged = m_microphoneEnabled;

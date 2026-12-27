@@ -1,9 +1,11 @@
 #include "media/MediaSession.h"
 #include "config/ConfigMgr.h"
+#include "MediaRttHandler.h"
 
 #include <rtc/rtc.hpp>
 
 #include <atomic>
+#include <cmath>
 #include <iostream>
 #include <mutex>
 #include <utility>
@@ -27,6 +29,7 @@ MediaSession::MediaSession(std::uint64_t meeting_id,
       m_instance_id(next_session_id.fetch_add(1, std::memory_order_relaxed)),
       m_signal_id(signal_id),
       m_signal_session(std::move(signal_session)),
+      m_signal_callback(signal_callback),
       m_track_ready_callback(std::move(track_ready_callback)),
       m_media_packet_callback(std::move(media_packet_callback))
 {
@@ -156,11 +159,12 @@ void MediaSession::SetRemoteOffer(std::string sdp)
         const int publisher_uid = session->m_uid;
         // 按值保留来源实例号，不在到包时根据 UID 查询并替换成当前会话身份。
         const std::uint64_t publisher_session_id = session->m_instance_id;
+        // 上行 SR 在本段链路闭环，送入房间转发的仍只有 RTP。
+        track->setMediaHandler(std::make_shared<syncrtc::MediaRttHandler>("syncRTC-media-server"));
         const MediaPacketCallback packet_callback = session->m_media_packet_callback;
         track->onMessage(
             [meeting_id, publisher_uid, publisher_session_id, media_type, packet_callback](rtc::binary packet) {
-                // Track 的二进制回调既可能收到 RTP，也可能收到 RTCP。
-                // 本阶段只做音视频 RTP 转发，质量反馈、丢包重传和关键帧请求后续再接入。
+                // SR/RR 已由本 Track 处理，其余控制包同样不能作为媒体转发。
                 if (rtc::IsRtcp(packet)) {
                     return;
                 }
@@ -318,9 +322,45 @@ void MediaSession::AddOutgoingTrack(int publisher_uid,
         track = m_peer_connection->addTrack(audio);
     }
 
+    // RR 可能晚于退会，回调不能延长会话寿命，也不能借用同 UID 的新发布者。
+    track->setMediaHandler(std::make_shared<syncrtc::MediaRttHandler>(
+        "syncRTC-media-server",
+        [weak_session = weak_from_this(), publisher_uid, publisher_session_id, media_type](double rtt_ms) {
+            if (const auto session = weak_session.lock()) {
+                session->ReportMediaRtt(publisher_uid, publisher_session_id, media_type, rtt_ms);
+            }
+        }));
+
     // publisher_uid 表示这条消费 Track 属于哪位发布者；同一接收者会为每位其他成员
     // 分别保存一对 audio/video Track，后续客户端才能按 MID 区分不同参会者。
     outgoing_tracks.emplace(publisher_uid, OutgoingTrack{std::move(track), ssrc, publisher_session_id});
+}
+
+void MediaSession::ReportMediaRtt(int publisher_uid, std::uint64_t publisher_session_id,
+                                  const std::string& media_type, double rtt_ms)
+{
+    if (!std::isfinite(rtt_ms) || rtt_ms < 0) return;
+
+    MediaSignalResponse response;
+    {
+        // 各下行 Track 共用这一条连接，最多每秒上报一次，不累加不同流的 RTT。
+        std::lock_guard<std::mutex> lock(m_quality_mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (m_quality_sequence != 0 && now - m_last_quality_at < std::chrono::seconds(1)) {
+            return;
+        }
+        m_last_quality_at = now;
+        response.sample_sequence = ++m_quality_sequence;
+    }
+    response.signal_id = m_signal_id;
+    response.meeting_id = m_meeting_id;
+    response.uid = m_uid;
+    response.signal_type = "quality";
+    response.rtt_ms = rtt_ms;
+    response.publisher_uid = publisher_uid;
+    response.publisher_session_id = publisher_session_id;
+    response.media_type = media_type;
+    m_signal_callback(m_instance_id, std::move(response));
 }
 
 void MediaSession::RemoveOutgoingTracks(int publisher_uid)

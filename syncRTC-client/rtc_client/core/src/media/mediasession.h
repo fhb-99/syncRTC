@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -22,7 +23,7 @@ public:
     ~MediaSession() override;
 
     // 创建客户端到MediaServer的PeerConnection和音视频发送Track，并生成本地offer。
-    void startMediaSession(const QString &meetingId);
+    void startMediaSession(const QString &meetingId, const std::function<void(double)> &onRtt);
     void stopMediaSession();
     void setRemoteDescription(const QString &sdp, const QString &type);
     void setRemoteOffer(const QString &sdp);

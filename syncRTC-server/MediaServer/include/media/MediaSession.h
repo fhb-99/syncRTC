@@ -4,6 +4,7 @@
 
 #include <rtc/rtc.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -59,6 +60,9 @@ private:
         std::uint64_t publisher_session_id;
     };
 
+    void ReportMediaRtt(int publisher_uid, std::uint64_t publisher_session_id,
+                        const std::string& media_type, double rtt_ms);
+
     std::uint64_t m_meeting_id;
     int m_uid;
     // 进程内每次新建会话都分配新标识；同一 UID 离会重入后，旧回调不能作用于新会话。
@@ -68,6 +72,7 @@ private:
     const std::uint64_t m_signal_id;
     // 固定归属创建它的 UDS 连接；弱引用不保活断开连接，新连接须创建新的媒体会话。
     const std::weak_ptr<Session> m_signal_session;
+    const SignalCallback m_signal_callback;
     std::string m_remote_offer;
     TrackReadyCallback m_track_ready_callback;
     MediaPacketCallback m_media_packet_callback;
@@ -81,4 +86,7 @@ private:
     bool m_waiting_remote_answer = false;
     bool m_negotiation_pending = false;
     std::mutex m_negotiation_mutex;
+    std::mutex m_quality_mutex;
+    std::chrono::steady_clock::time_point m_last_quality_at{};
+    std::uint64_t m_quality_sequence = 0;
 };

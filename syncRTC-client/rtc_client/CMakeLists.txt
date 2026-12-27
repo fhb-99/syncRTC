@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.16)
 
 project(rtc_client VERSION 0.1 LANGUAGES CXX)
 
+get_filename_component(SYNCRTC_COMMON_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../syncRTC-common" ABSOLUTE)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake ${CMAKE_MODULE_PATH})
@@ -49,7 +52,10 @@ qt_standard_project_setup(REQUIRES 6.5)
 
 qt_add_executable(apprtc_client
     core/src/main.cpp
+    ${SYNCRTC_COMMON_DIR}/media/MediaRttHandler.cpp
 )
+
+target_include_directories(apprtc_client PRIVATE "${SYNCRTC_COMMON_DIR}/media")
 
 if(ANDROID)
     # Android 登录凭据辅助类随 APK 打包，不能放在每次构建都会重建的 android-build 目录。
@@ -173,6 +179,19 @@ include(CTest)
 
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+
+    qt_add_executable(media_rtt_test
+        core/tests/media_rtt_test.cpp
+        ${SYNCRTC_COMMON_DIR}/media/MediaRttHandler.cpp
+    )
+    target_include_directories(media_rtt_test PRIVATE "${SYNCRTC_COMMON_DIR}/media")
+    target_link_libraries(media_rtt_test PRIVATE Qt6::Test)
+    if(TARGET LibDataChannel::LibDataChannel)
+        target_link_libraries(media_rtt_test PRIVATE LibDataChannel::LibDataChannel)
+    else()
+        target_link_libraries(media_rtt_test PRIVATE datachannel)
+    endif()
+    add_test(NAME media_rtt_test COMMAND media_rtt_test)
 
     qt_add_executable(currentuserstate_test
         core/tests/currentuserstate_test.cpp

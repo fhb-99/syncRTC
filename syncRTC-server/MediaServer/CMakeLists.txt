@@ -25,6 +25,12 @@ FetchContent_Declare(libdatachannel
 )
 FetchContent_MakeAvailable(libdatachannel)
 
+# 生产服务和所有使用 MediaSession 的测试共用同一份 RTCP 实现。
+set(MEDIA_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../syncRTC-common/media")
+add_library(media_rtt STATIC "${MEDIA_COMMON_DIR}/MediaRttHandler.cpp")
+target_include_directories(media_rtt PUBLIC "${MEDIA_COMMON_DIR}")
+target_link_libraries(media_rtt PUBLIC LibDataChannel::LibDataChannel)
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 foreach(CONFIGURATION Debug Release RelWithDebInfo MinSizeRel)
     string(TOUPPER "${CONFIGURATION}" CONFIGURATION_UPPER)
@@ -56,7 +62,7 @@ set(MEDIA_SERVER_LIBRARIES
     Boost::filesystem
     Boost::system
     JsonCpp::JsonCpp
-    LibDataChannel::LibDataChannel
+    media_rtt
 )
 
 target_compile_definitions(MediaServer
@@ -187,7 +193,7 @@ if(BUILD_TESTING)
         PRIVATE
             Boost::filesystem
             Boost::system
-            LibDataChannel::LibDataChannel
+            media_rtt
     )
     add_test(NAME media_room_test COMMAND media_room_test)
 endif()

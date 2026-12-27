@@ -7,6 +7,7 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -27,7 +28,7 @@ public:
 
 public slots:
     // 以下命令仅由 RTC 传输线程执行，确保 PeerConnection、Track 与发送操作串行。
-    void startMediaSession(const QString &meetingId);
+    void startMediaSession(const QString &meetingId, const std::function<void(double)> &onRtt);
     void stopMediaSession();
     void setRemoteDescription(const QString &sdp, const QString &type);
     void setRemoteOffer(const QString &sdp);

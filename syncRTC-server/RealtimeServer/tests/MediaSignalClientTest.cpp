@@ -281,6 +281,7 @@ struct MediaSignalTestAccess
         Expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "信令回包 socketpair 创建失败");
         auto session = std::make_shared<Session>(pair[0]);
         session->SetMeetingId(7);
+        session->SetUserId(42);
         session->SetMediaSignalId(10);
         const auto old_epoch = logic->RegisterSignal(10, session, 7);
         LogicNode old_response{{}, 0xFFFC, "old-response", 1};
@@ -330,6 +331,38 @@ struct MediaSignalTestAccess
         Expect(((header[0] << 8U) | header[1]) == ID_MEDIA_ANSWER_RESPONSE &&
             reader.parse(answer, json) && json["sdp"].asString() == "fresh-sdp", "媒体响应路由或内容错误");
 
+        // 经真实 UDS、会议队列和 TCP 帧验证质量推送。错误身份和无效样本不能排在合法样本前。
+        Json::Value quality;
+        quality["signal_id"] = 20;
+        quality["signal_type"] = "quality";
+        quality["meeting_id"] = 7;
+        quality["uid"] = 42;
+        quality["publisher_uid"] = 43;
+        quality["media_type"] = "video";
+        quality["sample_sequence"] = 2;
+        quality["rtt_ms"] = 37.5;
+        const auto send_invalid = [&](const char* key, Json::Value value) {
+            auto invalid = quality;
+            invalid[key] = value;
+            Write(peer, EncodeFrame(invalid.toStyledString()));
+        };
+        send_invalid("signal_id", 10);
+        send_invalid("meeting_id", 8);
+        send_invalid("uid", 43);
+        send_invalid("rtt_ms", -1);
+        send_invalid("sample_sequence", 0);
+        send_invalid("media_type", "unknown");
+        Write(peer, EncodeFrame(quality.toStyledString()));
+        wait_for([&] { return session->HasPendingWrite(); });
+        Expect(session->HandleWrite(), "媒体质量消息未写入 TCP");
+        Read(pair[1], reinterpret_cast<char*>(header.data()), header.size());
+        answer.assign((header[2] << 8U) | header[3], '\0');
+        Read(pair[1], answer.data(), answer.size());
+        Expect(((header[0] << 8U) | header[1]) == 1050 && reader.parse(answer, json) &&
+               json["meeting_id"].asString() == "7" && json["publisher_uid"].asInt() == 43 &&
+               json["media_type"].asString() == "video" && json["sample_sequence"].asUInt64() == 2 &&
+               json["rtt_ms"].asDouble() == 37.5, "媒体质量消息协议号、会话或字段错误");
+
         // 旧结果已通过控制层校验，但仍在会议 commands 中等待；重连后必须再次校验。
         std::promise<std::function<void()>> room_paused;
         Expect(logic->SubmitRoom(7, [&](auto& op, auto&) {
@@ -343,6 +376,7 @@ struct MediaSignalTestAccess
         };
         logic->PostMediaEvent(MediaSignalClient::Event::Message, 2,
             R"({"signal_id":20,"signal_type":"answer","sdp":"queued-old-sdp"})");
+        logic->PostMediaEvent(MediaSignalClient::Event::Message, 2, quality.toStyledString());
         flush_control();
         ::close(peer);
         wait_for([&] { return !logic->m_media_client.IsCurrent(2); });

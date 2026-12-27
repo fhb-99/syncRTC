@@ -1,6 +1,7 @@
 #include "media/MediaPeer.h"
 #include "media/MediaRoom.h"
 #include "media/MediaSession.h"
+#include "MediaRttHandler.h"
 
 #include <atomic>
 #include <chrono>
@@ -108,10 +109,12 @@ struct RtpSessionTestAccess
     static constexpr int kSubscriber = 20002;
 
     static std::shared_ptr<MediaSession> AddPeer(const std::shared_ptr<MediaRoom>& room, int uid,
-                                                MediaSession::MediaPacketCallback callback)
+                                                MediaSession::MediaPacketCallback callback,
+                                                MediaSession::SignalCallback signal =
+                                                    [](std::uint64_t, MediaSignalResponse) {})
     {
         auto session = std::make_shared<MediaSession>(room->GetMeetingId(), uid, 1, std::weak_ptr<Session>{},
-            [](std::uint64_t, MediaSignalResponse) {},
+            std::move(signal),
             [](int, std::uint64_t, const std::string&) {}, std::move(callback));
         auto peer = std::make_shared<MediaPeer>(room->GetMeetingId(), uid);
         peer->SetSession(session);
@@ -162,7 +165,15 @@ struct RtpSessionTestAccess
                 ++*received;
             });
         const auto ignore = [](int, std::uint64_t, const std::string&, rtc::binary) {};
-        auto target = AddPeer(room, kSubscriber, ignore);
+        auto downlink = std::make_shared<std::atomic<double>>(-1.0);
+        auto target = AddPeer(room, kSubscriber, ignore,
+            [downlink, source_id = source->GetInstanceId()](std::uint64_t, MediaSignalResponse response) {
+                if (response.signal_type == "quality" && response.uid == kSubscriber &&
+                    response.publisher_uid == kPublisher && response.publisher_session_id == source_id &&
+                    response.media_type == "video" && response.sample_sequence == 1) {
+                    downlink->store(response.rtt_ms);
+                }
+            });
 
         // 上行使用真实本地 ICE/DTLS/SRTP，使包进入生产代码安装的 Track::onMessage 回调。
         auto publisher = NewPeerConnection();
@@ -170,6 +181,9 @@ struct RtpSessionTestAccess
         video.addH264Codec(96);
         video.addSSRC(1234, "video", "test", "video");
         auto video_track = publisher->addTrack(video);
+        auto uplink = std::make_shared<std::atomic<double>>(-1.0);
+        video_track->setMediaHandler(std::make_shared<syncrtc::MediaRttHandler>(
+            "test-publisher", [uplink](double ms) { uplink->store(ms); }));
         rtc::Description::Audio audio("audio", rtc::Description::Direction::SendOnly);
         audio.addOpusCodec(111);
         audio.addSSRC(1235, "audio", "test", "audio");
@@ -185,18 +199,25 @@ struct RtpSessionTestAccess
         Register(room, kPublisher);
         auto subscriber = NewPeerConnection();
         const auto incoming = std::make_shared<std::vector<std::shared_ptr<rtc::Track>>>();
-        subscriber->onTrack([incoming](std::shared_ptr<rtc::Track> track) { incoming->push_back(track); });
+        subscriber->onTrack([incoming](std::shared_ptr<rtc::Track> track) {
+            track->setMediaHandler(std::make_shared<syncrtc::MediaRttHandler>("test-subscriber"));
+            incoming->push_back(track);
+        });
         NegotiateSubscriber(target, subscriber);
         const auto old_video = Outgoing(target, kPublisher, true);
         const auto old_audio = Outgoing(target, kPublisher, false);
         Expect(old_video.publisher_session_id == source->GetInstanceId() &&
                old_audio.publisher_session_id == source->GetInstanceId(), "消费 Track 未绑定发布者会话");
+        // 在 Recorder 替换生产处理器之前，用真实下行 SR/RR 验证发布者身份和 RTT。
+        target->ForwardRtp(kPublisher, source->GetInstanceId(), "video", Packet(true, 0));
+        WaitUntil([&]() { return downlink->load() >= 0; }, "下行 SR/RR 未生成有效 RTT 样本");
         auto old_packets = std::make_shared<Recorder>();
         old_video.track->setMediaHandler(old_packets);
         old_audio.track->setMediaHandler(old_packets);
         video_track->send(Packet(true, 1));
         audio_track->send(Packet(false, 2));
         WaitUntil([&]() { return received->load() == 2; }, "真实 RTP 回调未触发");
+        WaitUntil([&]() { return uplink->load() >= 0; }, "上行 SR/RR 未生成有效 RTT 样本");
         Expect(old_packets->Count() == 2 && old_packets->Has(1, old_video.ssrc) &&
                old_packets->Has(2, old_audio.ssrc), "当前会话的 RTP 未正确转发或 SSRC 错误");
 

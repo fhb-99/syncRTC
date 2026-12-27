@@ -24,6 +24,10 @@ TestCase {
             property bool cameraEnabled: false
             property bool microphoneEnabled: false
             property bool localVideoAvailable: false
+            property string mediaQualityState: "media_disabled"
+            property real mediaRttMs: -1
+            property real mediaDelayMs: -1
+            property int mediaRttAgeSeconds: -1
 
             function bindLocalVideoSink(sink) { void(sink) }
             function unbindLocalVideoSink(sink) { void(sink) }
@@ -180,6 +184,50 @@ TestCase {
         compare(String(microphoneControl.color), "#e8f0ff")
         compare(String(cameraControl.color), "#e8f0ff")
 
+        room.destroy()
+        controller.destroy()
+    }
+
+    function test_mediaRttShowsValidAndMissingStates() {
+        var controller = mediaControllerComponent.createObject(testCase)
+        var room = roomComponent.createObject(testCase, {
+            "width": 1160,
+            "height": 760,
+            "status": "in_progress",
+            "mediaController": controller
+        })
+
+        var networkStatus = findChild(room, "meetingNetworkStatus")
+        var delay = findChild(room, "meetingMediaDelay")
+        var rtt = findChild(room, "meetingMediaRtt")
+        verify(networkStatus !== null)
+        verify(delay !== null)
+        verify(rtt !== null)
+        compare(networkStatus.text, "媒体未启用")
+        compare(delay.text, "单程估算 --")
+        compare(rtt.text, "RTT --")
+
+        controller.mediaQualityState = "no_sample"
+        tryCompare(networkStatus, "text", "媒体 RTT 暂无样本")
+        compare(rtt.text, "RTT --")
+        controller.mediaQualityState = "valid"
+        controller.mediaRttMs = 70
+        controller.mediaDelayMs = 35
+        controller.mediaRttAgeSeconds = 0
+        tryCompare(networkStatus, "text", "媒体链路 · 0 秒前")
+        compare(delay.text, "单程估算 35 ms")
+        compare(rtt.text, "RTT 70 ms")
+
+        controller.mediaQualityState = "stale"
+        controller.mediaRttAgeSeconds = 4
+        tryCompare(networkStatus, "text", "媒体 RTT 已过期 · 4 秒前")
+        compare(delay.text, "单程估算 --")
+        compare(rtt.text, "RTT --")
+
+        controller.mediaQualityState = "valid"
+        room.status = "ended"
+        tryCompare(rtt, "text", "RTT --")
+        compare(delay.text, "单程估算 --")
         room.destroy()
         controller.destroy()
     }

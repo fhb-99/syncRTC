@@ -79,13 +79,14 @@ void RtcTransportWorker::enqueueAudioRtpPacket(const QByteArray &packet)
     }
 }
 
-void RtcTransportWorker::startMediaSession(const QString &meetingId)
+void RtcTransportWorker::startMediaSession(const QString &meetingId,
+                                           const std::function<void(double)> &onRtt)
 {
     if (m_mediaSessionStarted) {
         return;
     }
 
-    m_mediaSession->startMediaSession(meetingId);
+    m_mediaSession->startMediaSession(meetingId, onRtt);
     m_mediaSessionStarted = true;
 }
 

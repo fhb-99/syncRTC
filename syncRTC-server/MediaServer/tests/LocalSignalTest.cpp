@@ -235,6 +235,7 @@ struct LocalSignalTestAccess
             const auto response = connection.Read();
             Expect(response["sdp"].asString() != "stale" &&
                    response["candidate"].asString() != "stale", "旧会话或错误 signal_id 的响应被发出");
+            Expect(response["signal_type"] != "quality", "已退会发布者的 RTT 被发出");
             if (response["candidate"].asString() == marker) {
                 return;
             }
@@ -273,7 +274,36 @@ struct LocalSignalTestAccess
                 first_offer = first_offer || type == "offer";
             }
         }
+        // 真实会话的质量回调需先经过 RoomWorker，再走原有 UDS 发送队列。
+        const auto publisher_id = Current(*logic, kUid + 1)->GetInstanceId();
+        original->ReportMediaRtt(kUid + 1, publisher_id, "video", 37.5);
+        original->ReportMediaRtt(kUid + 1, publisher_id, "audio", 55.0);
+        PostLocal(*logic, connection.session, original->GetInstanceId(), 101, "candidate", "rtt-end");
+        int samples = 0;
+        while (true) {
+            const auto response = connection.Read();
+            if (response["candidate"].asString() == "rtt-end") break;
+            if (response["signal_type"] != "quality") continue;
+            ++samples;
+            Expect(response["signal_id"].asUInt64() == 101 && response["uid"].asInt() == kUid &&
+                   response["meeting_id"].asUInt64() == kMeetingId &&
+                   response["publisher_uid"].asInt() == kUid + 1 && response["media_type"] == "video" &&
+                   response["sample_sequence"].asUInt64() == 1 && response["rtt_ms"].asDouble() == 37.5,
+                   "房间队列写出的 RTT 身份或样本错误");
+        }
+        Expect(samples == 1, "同一连接没有按秒限频上报 RTT");
         PostRequest(*logic, connection, 102, "leave", "", kUid + 1);
+        MediaSignalResponse stale;
+        stale.meeting_id = kMeetingId;
+        stale.uid = kUid;
+        stale.signal_id = 101;
+        stale.signal_type = "quality";
+        stale.publisher_uid = kUid + 1;
+        stale.publisher_session_id = publisher_id;
+        stale.rtt_ms = 18;
+        stale.sample_sequence = 2;
+        logic->m_room_workers.Post(kMeetingId,
+            LocalMediaSignalEvent{connection.session, original->GetInstanceId(), stale});
         PostLocal(*logic, connection.session, original->GetInstanceId(), 101, "candidate", "before-replace");
         WaitMarker(connection, "before-replace");
 

@@ -26,4 +26,11 @@ struct MediaSignalResponse
     std::string sdp;
     std::string candidate;
     std::string mid;
+    // quality 只携带当前客户端与 MediaServer 连接上的一条 RTT 样本。
+    double rtt_ms = -1.0;
+    int publisher_uid = 0;
+    // 仅供房间队列检查发布者是否已换代，不发送给客户端。
+    std::uint64_t publisher_session_id = 0;
+    std::string media_type;
+    std::uint64_t sample_sequence = 0;
 };

@@ -4,6 +4,19 @@
 
 #include "../src/controllers/meeting/realtimecontroller.h"
 
+class MediaQualityReceiver : public QObject
+{
+    Q_OBJECT
+public:
+    QJsonObject lastQuality;
+
+    Q_INVOKABLE bool applyMediaQuality(const QJsonObject &json)
+    {
+        lastQuality = json;
+        return true;
+    }
+};
+
 class RealtimeControllerTest : public QObject
 {
     Q_OBJECT
@@ -47,6 +60,28 @@ private slots:
         QCOMPARE(currentUser.username(), QString());
         QCOMPARE(currentUser.email(), QString());
         QCOMPARE(profileReadySpy.count(), 0);
+    }
+
+    void mediaQualityUpdateRoutesToMediaController()
+    {
+        CurrentUserState currentUser;
+        RealtimeController realtimeController(&currentUser);
+        QCOMPARE(int(ID_MEDIA_QUALITY_UPDATE), 1050);
+        QCOMPARE(int(ID_RESUME_MEETING_REQUEST), 1046);
+        QCOMPARE(int(ID_HEARTBEAT_RESPONSE), 1049);
+        MediaQualityReceiver receiver;
+        realtimeController.setMediaController(&receiver);
+
+        realtimeController.slot_message_recv(ID_MEDIA_QUALITY_UPDATE, QJsonObject{
+            {"error", ErrorCodes::SUCCESS},
+            {"meeting_id", "100001"},
+            {"rtt_ms", 70.0},
+            {"sample_sequence", 2},
+        });
+
+        QCOMPARE(receiver.lastQuality.value("meeting_id").toString(),
+                 QStringLiteral("100001"));
+        QCOMPARE(receiver.lastQuality.value("rtt_ms").toDouble(), 70.0);
     }
 
     void aiQuestionSendsWithoutMeetingContextAndRoutesAnswer()
