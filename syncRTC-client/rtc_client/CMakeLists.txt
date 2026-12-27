@@ -104,6 +104,14 @@ qt_add_qml_module(apprtc_client
         SOURCES core/src/models/deviceidstore.h core/src/models/deviceidstore.cpp
         SOURCES core/src/models/sessioncredentialstore.h core/src/models/sessioncredentialstore.cpp
         RESOURCES config/config.ini
+            core/ui/pages/meeting/icons/home.svg
+            core/ui/pages/meeting/icons/plus.svg
+            core/ui/pages/meeting/icons/more.svg
+            core/ui/pages/meeting/icons/calendar.svg
+            core/ui/pages/meeting/icons/dialpad.svg
+            core/ui/pages/meeting/icons/contacts.svg
+            core/ui/pages/meeting/icons/assistant.svg
+            core/ui/pages/meeting/icons/settings.svg
         SOURCES core/src/models/Data.h
         SOURCES core/src/network/tcpmgr.h core/src/network/tcpmgr.cpp
         SOURCES core/src/controllers/meeting/recoverycontroller.h core/src/controllers/meeting/recoverycontroller.cpp

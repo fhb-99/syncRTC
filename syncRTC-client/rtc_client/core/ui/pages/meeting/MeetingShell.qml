@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 import "hub"
 import "room"
@@ -241,215 +243,153 @@ Item {
     }
 
     onCurrentSectionChanged: {
+        if (currentSection === "history")
+            meetingController.requestHistoryMeetings()
         if (currentSection === "contacts")
             contactsPage.contactsPageEntered()
     }
 
-    // 以下条目为当前静态展示数据，后续应由真实会议 API 与信令服务替换。
-    ListModel {
-        id: meetingModel
-
-        ListElement {
-            title: "媒体转发服务评审"
-            meetingId: "100001"
-            schedule: "今天 14:00"
-            participants: "4 人"
-            status: "进行中"
-            statusColor: "#16a34a"
-            summary: "讨论媒体转发链路与性能指标"
-        }
-
-        ListElement {
-            title: "AI 助手接口联调"
-            meetingId: "100002"
-            schedule: "明天 10:30"
-            participants: "6 人"
-            status: "已预约"
-            statusColor: "#2563eb"
-            summary: "确认实时摘要与待办同步接口"
-        }
-
-        ListElement {
-            title: "客户端多线程模型讨论"
-            meetingId: "100003"
-            schedule: "周五 19:00"
-            participants: "3 人"
-            status: "已结束"
-            statusColor: "#64748b"
-            summary: "梳理 IO 线程与业务线程边界"
-        }
-
-        ListElement {
-            title: "产品迭代同步会"
-            meetingId: "100004"
-            schedule: "周三 16:00"
-            participants: "8 人"
-            status: "已结束"
-            statusColor: "#64748b"
-            summary: "同步本周功能进展与下周计划"
-        }
-    }
+    // Windows 显式选择中文界面字体，避免中西文分别落到不同风格的默认字体。
+    readonly property string uiFont: Qt.platform.os === "windows" ? "Microsoft YaHei UI" : Qt.application.font.family
+    readonly property bool compact: width < 760
 
     ListModel {
-        id: navigationModel
-
-        ListElement { key: "home"; title: "会议首页" }
-        ListElement { key: "history"; title: "历史会议" }
+        id: mainNav
+        ListElement { key: "home"; title: "会议" }
         ListElement { key: "contacts"; title: "通讯录" }
         ListElement { key: "assistant"; title: "AI 助手" }
-        ListElement { key: "settings"; title: "设置" }
     }
 
-    Rectangle {
-        anchors.fill: parent
-        color: "#f5f8ff"
+    component NavButton: Basic.Button {
+        id: nav
+        required property string section
+        property bool bottomTab: false
+        readonly property bool selected: root.currentSection === section
+                || (section === "home" && root.currentSection === "history")
+        font.pixelSize: bottomTab ? 12 : 15
+        font.family: root.uiFont
+        font.weight: selected ? Font.DemiBold : Font.Normal
+        display: bottomTab ? AbstractButton.TextUnderIcon : AbstractButton.TextBesideIcon
+        icon.source: "icons/" + section + ".svg"
+        icon.width: 20
+        icon.height: 20
+        icon.color: selected ? "#2459b5" : "#526174"
+        palette.buttonText: selected ? "#2459b5" : "#344154"
+        spacing: bottomTab ? 3 : 10
+        implicitHeight: bottomTab ? 56 : 44
+        leftPadding: bottomTab ? 0 : 14
+        contentItem: ControlsImpl.IconLabel {
+            spacing: nav.spacing
+            display: nav.display
+            icon: nav.icon
+            text: nav.text
+            font: nav.font
+            color: nav.palette.buttonText
+            alignment: nav.bottomTab ? Qt.AlignCenter : Qt.AlignLeft | Qt.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 8
+            color: !nav.bottomTab && nav.selected ? "#e6edf7" : nav.hovered || nav.down ? "#eef1f6" : "transparent"
+            Rectangle {
+                visible: nav.bottomTab && nav.selected
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 22
+                height: 3
+                radius: 1.5
+                color: "#3562b9"
+            }
+            border.width: nav.visualFocus ? 2 : 0
+            border.color: "#2563eb"
+        }
+        onClicked: root.currentSection = section
     }
+
+    Rectangle { anchors.fill: parent; color: "white" }
 
     RowLayout {
         anchors.fill: parent
+        anchors.bottomMargin: mobileBar.visible ? mobileBar.height : 0
         spacing: 0
         visible: !root.inMeeting
 
         Rectangle {
-            id: sidebar
-
+            visible: !root.compact
             Layout.fillHeight: true
-            Layout.preferredWidth: 248
-            Layout.minimumWidth: 220
-            color: "#ffffff"
-            border.color: "#e2e8f0"
-            border.width: 1
+            Layout.preferredWidth: 196
+            color: "#f6f7f9"
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 28
-                spacing: 0
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.bottomMargin: 38
-                    spacing: 2
-
+                anchors.margins: 14
+                spacing: 4
+                RowLayout {
+                    Layout.leftMargin: 8
+                    Layout.topMargin: 14
+                    Layout.bottomMargin: 24
+                    spacing: 9
+                    Rectangle {
+                        implicitWidth: 32
+                        implicitHeight: 32
+                        radius: 9
+                        color: "#294c87"
+                        ControlsImpl.IconLabel {
+                            anchors.centerIn: parent
+                            icon.source: "icons/home.svg"
+                            icon.width: 21
+                            icon.height: 21
+                            icon.color: "white"
+                        }
+                    }
                     Text {
                         text: "SyncRTC"
-                        color: "#1d4ed8"
-                        font.pixelSize: 30
-                        font.bold: true
-                    }
-
-                    Text {
-                        text: "轻量级视频会议系统"
-                        color: "#64748b"
-                        font.pixelSize: 13
+                        font.family: root.uiFont
+                        font.pixelSize: 20
+                        font.weight: Font.DemiBold
+                        color: "#202e42"
                     }
                 }
-
-                ListView {
-                    id: navigationList
-
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    model: navigationModel
-                    spacing: 8
-
-                    delegate: Item {
+                Repeater {
+                    model: mainNav
+                    NavButton {
                         required property string key
                         required property string title
-
-                        width: navigationList.width
-                        height: 48
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 8
-                            color: root.currentSection === key ? "#eaf2ff" : navMouseArea.containsMouse ? "#f7faff" : "transparent"
-                        }
-
-                        Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 18
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: title
-                            color: root.currentSection === key ? "#2563eb" : "#475569"
-                            font.pixelSize: 16
-                            font.bold: root.currentSection === key
-                        }
-
-                        MouseArea {
-                            id: navMouseArea
-
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                // 仅在切换进入历史页时通知 C++，避免重复点击产生无效请求。
-                                if (key === "history" && root.currentSection !== "history")
-                                    meetingController.requestHistoryMeetings()
-                                root.currentSection = key
-                            }
-                        }
+                        Layout.fillWidth: true
+                        section: key
+                        text: title
                     }
                 }
-
-                Rectangle {
+                Item { Layout.fillHeight: true }
+                NavButton { Layout.fillWidth: true; section: "settings"; text: "设置" }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#e0e4e9" }
+                Basic.Button {
+                    id: profileButton
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 76
-                    Layout.topMargin: 18
-                    radius: 8
-                    color: profileMouseArea.containsMouse ? "#f4f8ff" : "#f8fafc"
-                    border.color: "#dbe3ef"
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 12
-
+                    implicitHeight: 52
+                    Accessible.name: "个人资料"
+                    leftPadding: 10
+                    contentItem: RowLayout {
+                        spacing: 8
                         Rectangle {
-                            Layout.preferredWidth: 42
-                            Layout.preferredHeight: 42
-                            radius: 21
-                            color: "#2563eb"
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: root.avatarText()
-                                color: "#ffffff"
-                                font.pixelSize: 17
-                                font.bold: true
-                            }
+                            implicitWidth: 32; implicitHeight: 32; radius: 16
+                            color: "#e2eafa"
+                            Text { anchors.centerIn: parent; text: root.avatarText(); color: "#29508a"; font.family: root.uiFont; font.weight: Font.Medium }
                         }
-
-                        ColumnLayout {
+                        Text {
                             Layout.fillWidth: true
-                            spacing: 2
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: root.username.length > 0 ? root.username : "用户"
-                                color: "#0f172a"
-                                font.pixelSize: 14
-                                font.bold: true
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: "个人资料"
-                                color: "#64748b"
-                                font.pixelSize: 12
-                            }
+                            text: root.username || "个人资料"
+                            font.family: root.uiFont
+                            elide: Text.ElideRight
+                            color: "#344154"
+                            font.pixelSize: 14
                         }
                     }
-
-                    MouseArea {
-                        id: profileMouseArea
-
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: profileDialog.open()
+                    background: Rectangle {
+                        radius: 8
+                        color: profileButton.hovered || profileButton.down ? "#ebedf1" : "transparent"
+                        border.width: profileButton.visualFocus ? 2 : 0
+                        border.color: "#2563eb"
                     }
+                    onClicked: profileDialog.open()
                 }
             }
         }
@@ -463,7 +403,13 @@ Item {
                 currentIndex: root.sectionIndex()
 
                 MeetingHomePage {
-                    enabled: root.recovery.ready
+                    id: homePage
+                    connectionReady: root.recovery.ready
+                    compact: root.compact
+                    uiFont: root.uiFont
+                    avatar: root.avatarText()
+                    onAccountRequested: accountMenu.popup(homePage, homePage.width - accountMenu.width - 16, 56)
+                    onHistoryRequested: root.currentSection = "history"
                     // 最近会议由 C++ MeetingController 提供，模型重置会自动刷新 ListView。
                     meetings: meetingController
                     onJoinMeetingRequested: function(meetingId) {
@@ -477,9 +423,6 @@ Item {
                     onMeetingCodeCopyRequested: function(meetingCode) {
                         if (meetingController.copyMeetingCode(meetingCode))
                             root.showToast("会议号 " + meetingCode + " 已复制")
-                    }
-                    onActionRequested: function(action) {
-                        root.showToast(action + "功能开发中")
                     }
                 }
 
@@ -513,14 +456,48 @@ Item {
     }
 
     Rectangle {
+        id: mobileBar
+        visible: root.compact && !root.inMeeting && !Qt.inputMethod.visible
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: 64
+        color: "white"
+        Rectangle { width: parent.width; height: 1; color: "#e0e4e9" }
+        RowLayout {
+            anchors.fill: parent
+            anchors.margins: 4
+            spacing: 4
+            Repeater {
+                model: mainNav
+                NavButton {
+                    required property string key
+                    required property string title
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    bottomTab: true
+                    section: key
+                    text: title
+                }
+            }
+        }
+    }
+
+    Basic.Menu {
+        id: accountMenu
+        font.family: root.uiFont
+        Basic.MenuItem { text: "个人资料"; onTriggered: profileDialog.open() }
+        Basic.MenuItem { text: "设置"; onTriggered: root.currentSection = "settings" }
+    }
+
+    Rectangle {
         id: toast
 
         visible: root.toastMessage.length > 0
         z: 2
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 28
-        width: Math.min(520, toastLabel.implicitWidth + 40)
+        anchors.bottomMargin: (mobileBar.visible ? mobileBar.height : 0) + 16
+        width: Math.min(parent.width - 16, 520, toastLabel.implicitWidth + 40)
         height: 44
         radius: 8
         color: "#0f172a"

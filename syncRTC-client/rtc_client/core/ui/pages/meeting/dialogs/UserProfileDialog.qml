@@ -11,7 +11,7 @@ Dialog {
     modal: true
     focus: true
     title: "个人资料"
-    width: 380
+    width: Math.min(380, parent.width - 32)
     height: 310
     anchors.centerIn: parent
     padding: 0

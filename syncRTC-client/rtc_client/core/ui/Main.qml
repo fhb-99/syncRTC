@@ -9,8 +9,10 @@ Window {
     width: 1180
     height: 760
     visible: true
-    minimumWidth: 980
-    minimumHeight: 640
+    // 仅工作台支持桌面窄窗口；Android 的可用区域由系统和软键盘决定。
+    readonly property bool inWorkbench: stackView.currentItem instanceof MeetingShell && !stackView.currentItem.inMeeting
+    minimumWidth: Qt.platform.os === "android" ? 0 : inWorkbench ? 320 : 980
+    minimumHeight: Qt.platform.os === "android" ? 0 : inWorkbench ? 420 : 640
     title: qsTr("SyncRTC")
     color: "#f5f8ff"
 

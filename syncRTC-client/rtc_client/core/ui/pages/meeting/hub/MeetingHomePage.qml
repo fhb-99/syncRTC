@@ -1,402 +1,303 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import "../../auth/components"
 import "../dialogs"
 
 Item {
     id: root
 
     property var meetings
+    property bool compact: false
+    property bool connectionReady: true
+    required property string uiFont
+    property string avatar: ""
     property string joinError: ""
 
     signal joinMeetingRequested(string meetingId)
     signal createMeetingRequested(string title, string scheduledAt, string password)
     signal meetingCodeCopyRequested(string meetingCode)
-    signal actionRequested(string action)
-
-    function greeting() {
-        var hour = new Date().getHours()
-        if (hour < 12)
-            return "上午好，准备开始会议了吗？"
-        if (hour < 18)
-            return "下午好，准备开始会议了吗？"
-        return "晚上好，准备开始会议了吗？"
-    }
+    signal historyRequested()
+    signal accountRequested()
 
     function submitMeetingId() {
-        var meetingId = meetingIdInput.text.trim()
-        joinError = meetingId.length === 0 ? "请输入会议号" : !/^\d{6,12}$/.test(meetingId) ? "会议号应为 6-12 位数字" : ""
-        if (joinError.length === 0)
-            root.joinMeetingRequested(meetingId)
+        const code = meetingIdInput.text.trim()
+        joinError = !code ? "请输入会议号" : !/^\d{6,12}$/.test(code) ? "会议号需为 6 至 12 位数字" : ""
+        if (!joinError && connectionReady)
+            joinMeetingRequested(code)
+    }
+
+    component ActionButton: Button {
+        id: action
+        property bool primary: false
+        property bool outlined: false
+        implicitHeight: 44
+        leftPadding: 14
+        rightPadding: 14
+        font.pixelSize: 14
+        font.family: root.uiFont
+        font.weight: primary ? Font.DemiBold : Font.Normal
+        icon.width: 16
+        icon.height: 16
+        palette.buttonText: !enabled ? "#828a95" : primary ? "white" : "#435368"
+        icon.color: palette.buttonText
+        contentItem: ControlsImpl.IconLabel {
+            display: action.display
+            spacing: 6
+            icon: action.icon
+            text: action.text
+            font: action.font
+            color: action.palette.buttonText
+        }
+        background: Rectangle {
+            radius: 8
+            color: !action.enabled ? "#f0f2f5" : action.primary
+                   ? (action.down ? "#194ab4" : action.hovered ? "#2059cf" : "#2563eb")
+                   : (action.down || action.hovered ? "#eff3f9" : "transparent")
+            border.width: action.visualFocus ? 2 : action.outlined ? 1 : 0
+            border.color: action.visualFocus ? "#2563eb" : "#cdd4dd"
+        }
     }
 
     CreateMeetingDialog {
-        id: createMeetingDialog
-
+        id: createDialog
         onMeetingCreationRequested: function(title, scheduledAt, password) {
-            root.createMeetingRequested(title, scheduledAt, password)
+            if (root.connectionReady)
+                root.createMeetingRequested(title, scheduledAt, password)
         }
     }
 
-    // 首页使用固定工作台布局，只有“最近会议”列表允许在自身区域内滚动
     ColumnLayout {
         anchors.fill: parent
-        anchors.leftMargin: 48
-        anchors.rightMargin: 56
-        anchors.topMargin: 36
-        anchors.bottomMargin: 32
-        spacing: 20
+        anchors.leftMargin: root.compact ? 20 : 46
+        anchors.rightMargin: anchors.leftMargin
+        anchors.topMargin: root.compact ? 16 : 36
+        anchors.bottomMargin: 8
+        spacing: 0
 
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 58
-            spacing: 3
-
+            spacing: 8
             Text {
-                text: root.greeting()
-                color: "#0f172a"
-                font.pixelSize: 31
-                font.bold: true
+                Layout.fillWidth: true
+                text: "会议"
+                color: "#192333"
+                font.family: root.uiFont
+                font.pixelSize: root.compact ? 25 : 29
+                font.weight: Font.DemiBold
             }
-
-            Text {
-                text: "创建会议、加入会议，或查看最近的协作安排。"
-                color: "#64748b"
-                font.pixelSize: 15
+            ActionButton {
+                text: "创建会议"
+                icon.source: "../icons/plus.svg"
+                outlined: true
+                enabled: root.connectionReady
+                onClicked: createDialog.openForCreation()
+            }
+            ActionButton {
+                visible: root.compact
+                text: root.avatar
+                Accessible.name: "账户菜单"
+                implicitWidth: 44
+                leftPadding: 0
+                rightPadding: 0
+                background: Rectangle {
+                    anchors.centerIn: parent
+                    width: 34; height: 34; radius: 17
+                    color: "#eaf0fb"
+                    border.color: parent.visualFocus ? "#2563eb" : "transparent"
+                }
+                onClicked: root.accountRequested()
             }
         }
 
         RowLayout {
+            Layout.topMargin: root.compact ? 18 : 26
             Layout.fillWidth: true
-            Layout.preferredHeight: 142
-            spacing: 18
-
-            Repeater {
-                model: [
-                    { "title": "创建会议", "subtitle": "立即开始或定时安排", "color": "#2563eb" },
-                    { "title": "加入会议", "subtitle": "输入会议号快速入会", "color": "#0ea5e9" }
-                ]
-
-                delegate: Rectangle {
-                    required property var modelData
-
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    radius: 10
-                    color: modelData.color
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 22
-                        spacing: 4
-
-                        Text {
-                            text: modelData.title
-                            color: "#ffffff"
-                            font.pixelSize: 23
-                            font.bold: true
-                        }
-
-                        Text {
-                            text: modelData.subtitle
-                            color: "#e0f2fe"
-                            font.pixelSize: 14
-                        }
-
-                        Item { Layout.fillHeight: true }
-
-                        Text {
-                            text: modelData.title === "加入会议" ? "在下方输入会议号" : "点击创建"
-                            color: "#ffffff"
-                            font.pixelSize: 13
-                            opacity: 0.86
-                        }
+            Layout.maximumWidth: 628
+            spacing: 8
+            TextField {
+                id: meetingIdInput
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredHeight: 46
+                enabled: root.connectionReady
+                placeholderText: "输入会议号"
+                Accessible.name: "会议号"
+                font.family: root.uiFont
+                font.pixelSize: 15
+                color: "#192333"
+                placeholderTextColor: "#667385"
+                verticalAlignment: TextInput.AlignVCenter
+                leftPadding: 38; rightPadding: 12
+                topPadding: 0; bottomPadding: 0
+                inputMethodHints: Qt.ImhDigitsOnly
+                onTextChanged: root.joinError = ""
+                onAccepted: root.submitMeetingId()
+                background: Rectangle {
+                    radius: 8
+                    color: meetingIdInput.activeFocus ? "white" : "#f7f9fc"
+                    Image {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 16
+                        height: 16
+                        source: "../icons/dialpad.svg"
                     }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (modelData.title === "加入会议") {
-                                meetingIdInput.forceActiveFocus()
-                            } else {
-                                createMeetingDialog.openForCreation()
-                            }
-                        }
-                    }
+                    border.width: meetingIdInput.activeFocus ? 2 : 1
+                    border.color: root.joinError ? "#bc3542" : meetingIdInput.activeFocus ? "#2563eb" : "#cdd4dd"
                 }
             }
+            ActionButton {
+                primary: true
+                leftPadding: 18
+                rightPadding: 18
+                text: "加入会议"
+                Layout.preferredHeight: 46
+                enabled: root.connectionReady
+                onClicked: root.submitMeetingId()
+            }
+        }
+
+        Text {
+            visible: root.joinError.length > 0
+            Layout.topMargin: 4
+            font.family: root.uiFont
+            text: root.joinError
+            color: "#bc3542"
+            font.pixelSize: 13
         }
 
         RowLayout {
+            Layout.topMargin: root.compact ? 24 : 38
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                text: "最近会议"
+                color: "#192333"
+                font.family: root.uiFont
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+            }
+            ActionButton {
+                text: "历史会议"
+                rightPadding: 4
+                font.pixelSize: 13
+                onClicked: root.historyRequested()
+            }
+        }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#e2e6eb" }
+
+        ListView {
+            id: recentList
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 292
-            spacing: 20
+            clip: true
+            model: root.meetings
+            ScrollBar.vertical: ScrollBar {}
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: 0
-                radius: 10
-                color: "#ffffff"
-                border.color: "#e2e8f0"
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 28
-                    spacing: 16
-
-                    Text {
-                        text: "最近会议"
-                        color: "#0f172a"
-                        font.pixelSize: 23
-                        font.bold: true
-                    }
-
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-
-                        ListView {
-                            id: recentMeetingList
-
-                            anchors.fill: parent
-                            clip: true
-                            model: root.meetings
-                            spacing: 10
-                            visible: !emptyRecentMeetings.visible
-                            ScrollBar.vertical: ScrollBar {
-                                policy: ScrollBar.AsNeeded
-                            }
-
-                            delegate: Rectangle {
-                            required property string title
-                            required property string meetingId
-                            required property string schedule
-                            required property string participants
-                            required property string status
-                            required property color statusColor
-
-                            width: recentMeetingList.width
-                            height: 104
-                            radius: 8
-                            color: "#f8fafc"
-                            border.color: "#dbe3ef"
-
-                            ColumnLayout {
-                                anchors.left: parent.left
-                                anchors.right: enterButton.left
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                anchors.margins: 16
-                                anchors.rightMargin: 12
-                                spacing: 4
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: title
-                                    color: "#0f172a"
-                                    font.pixelSize: 16
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                }
-
-                                Row {
-                                    spacing: 8
-
-                                    Rectangle {
-                                        width: 8
-                                        height: 8
-                                        radius: 4
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: statusColor
-                                    }
-
-                                    Text {
-                                        text: schedule + "  " + participants + " · " + status
-                                        color: "#64748b"
-                                        font.pixelSize: 13
-                                    }
-                                }
-
-                                Row {
-                                    spacing: 8
-
-                                    Rectangle {
-                                        width: meetingCodeText.implicitWidth + 18
-                                        height: 24
-                                        radius: 6
-                                        color: "#ffffff"
-                                        border.color: "#e2e8f0"
-
-                                        Text {
-                                            id: meetingCodeText
-
-                                            anchors.centerIn: parent
-                                            text: "会议号  " + meetingId
-                                            color: "#64748b"
-                                            font.pixelSize: 12
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        width: 48
-                                        height: 24
-                                        radius: 6
-                                        color: copyMouseArea.containsMouse ? "#dbeafe" : "#eff6ff"
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: "复制"
-                                            color: "#2563eb"
-                                            font.pixelSize: 12
-                                            font.bold: true
-                                        }
-
-                                        MouseArea {
-                                            id: copyMouseArea
-
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.meetingCodeCopyRequested(meetingId)
-                                        }
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                id: enterButton
-
-                                width: 76
-                                height: 34
-                                radius: 8
-                                anchors.right: parent.right
-                                anchors.rightMargin: 16
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: enterMouseArea.containsMouse ? "#dbeafe" : "#eff6ff"
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "进入"
-                                    color: "#2563eb"
-                                    font.pixelSize: 14
-                                    font.bold: true
-                                }
-
-                                MouseArea {
-                                    id: enterMouseArea
-
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.joinMeetingRequested(meetingId)
-                                }
-                            }
-                            }
-                        }
-
-                        // 仅在服务端已返回且列表为空时显示，避免请求中的空白状态被误判为无会议。
-                        Column {
-                            id: emptyRecentMeetings
-
-                            anchors.centerIn: parent
-                            spacing: 8
-                            visible: root.meetings
-                                     && root.meetings.recentMeetingsLoaded
-                                     && root.meetings.count === 0
-
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                text: "暂无会议信息"
-                                color: "#475569"
-                                font.pixelSize: 16
-                                font.bold: true
-                            }
-
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                text: "新的会议安排会显示在这里"
-                                color: "#94a3b8"
-                                font.pixelSize: 13
-                            }
-                        }
-                    }
-                }
+            Label {
+                anchors.centerIn: parent
+                visible: recentList.count === 0
+                font.family: root.uiFont
+                text: root.meetings && root.meetings.recentMeetingsLoaded ? "还没有会议记录" : "正在加载最近会议…"
+                color: "#667385"
+                font.pixelSize: 14
             }
 
-            Rectangle {
-                Layout.preferredWidth: Math.max(300, Math.min(390, root.width * 0.34))
-                Layout.fillHeight: true
-                radius: 10
-                color: "#ffffff"
-                border.color: "#e2e8f0"
+            delegate: Item {
+                id: entry
+                required property string title
+                required property string meetingId
+                required property string schedule
+                required property string status
+                width: recentList.width
+                height: root.compact ? 76 : 80
 
-                ColumnLayout {
+                RowLayout {
                     anchors.fill: parent
-                    anchors.margins: 28
-                    spacing: 16
-
-                    Item { Layout.fillHeight: true }
-
-                    Text {
-                        text: "加入会议"
-                        color: "#0f172a"
-                        font.pixelSize: 23
-                        font.bold: true
-                    }
-
-                    Text {
-                        text: "会议号"
-                        color: "#475569"
-                        font.pixelSize: 14
-                    }
-
-                    TextField {
-                        id: meetingIdInput
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 52
-                        placeholderText: "输入 6-12 位会议号"
-                        font.pixelSize: 15
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        verticalAlignment: TextInput.AlignVCenter
-                        leftPadding: 16
-                        rightPadding: 16
-                        topPadding: 0
-                        bottomPadding: 0
-                        onTextChanged: root.joinError = ""
-                        onAccepted: root.submitMeetingId()
-
-                        background: Rectangle {
-                            radius: 8
-                            color: "#f8fafc"
-                            border.color: root.joinError.length > 0 ? "#ef4444" : meetingIdInput.activeFocus ? "#2563eb" : "#dbe3ef"
+                    spacing: root.compact ? 8 : 14
+                    Rectangle {
+                        readonly property bool ongoing: entry.status === "进行中"
+                        implicitWidth: root.compact ? 36 : 40
+                        implicitHeight: implicitWidth
+                        radius: 10
+                        color: ongoing ? "#e4f3ed" : "#f0f3f8"
+                        ControlsImpl.IconLabel {
+                            anchors.centerIn: parent
+                            icon.source: parent.ongoing ? "../icons/home.svg" : "../icons/calendar.svg"
+                            icon.color: parent.ongoing ? "#26735b" : "#64748b"
+                            icon.width: 19
+                            icon.height: 19
                         }
                     }
-
-                    Text {
-                        visible: root.joinError.length > 0
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: visible ? implicitHeight : 0
-                        text: root.joinError
-                        color: "#dc2626"
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
+                        Layout.minimumWidth: 0
+                        spacing: 3
+                        Text {
+                            Layout.fillWidth: true
+                            text: entry.title
+                            elide: Text.ElideRight
+                            color: "#192333"
+                            font.family: root.uiFont
+                            font.pixelSize: 16
+                            font.weight: Font.Medium
+                        }
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: Math.max(scheduleText.implicitHeight, statusText.implicitHeight)
+                            Text {
+                                id: scheduleText
+                                // 时间可缩短，给会议状态留出完整宽度。
+                                width: Math.min(implicitWidth, Math.max(0, parent.width - statusText.implicitWidth - 6))
+                                font.family: root.uiFont
+                                text: entry.schedule
+                                elide: Text.ElideRight
+                                color: "#606c7c"
+                                font.pixelSize: 13
+                            }
+                            Text {
+                                id: statusText
+                                anchors.left: scheduleText.right
+                                anchors.leftMargin: 6
+                                text: "·  " + entry.status
+                                font.family: root.uiFont
+                                font.pixelSize: 13
+                                color: "#606c7c"
+                            }
+                        }
                     }
-
-                    PrimaryButton {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 52
-                        radius: 8
-                        text: "加入会议"
-                        onClicked: root.submitMeetingId()
+                    ActionButton {
+                        visible: entry.status === "进行中" || entry.status === "已预约"
+                        enabled: root.connectionReady
+                        text: "加入"
+                        leftPadding: 9
+                        rightPadding: 9
+                        palette.buttonText: enabled ? "#305da5" : "#828a95"
+                        Accessible.name: "加入" + entry.title
+                        onClicked: root.joinMeetingRequested(entry.meetingId)
                     }
-
-                    Item { Layout.fillHeight: true }
+                    ActionButton {
+                        text: "更多操作"
+                        display: AbstractButton.IconOnly
+                        icon.source: "../icons/more.svg"
+                        implicitWidth: 44
+                        leftPadding: 0
+                        rightPadding: 0
+                        Accessible.name: entry.title + "的更多操作"
+                        onClicked: moreMenu.popup()
+                        Menu {
+                            id: moreMenu
+                            font.family: root.uiFont
+                            MenuItem {
+                                text: "复制会议号  " + entry.meetingId
+                                onTriggered: root.meetingCodeCopyRequested(entry.meetingId)
+                            }
+                        }
+                    }
                 }
+                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#edf0f3" }
             }
         }
     }
