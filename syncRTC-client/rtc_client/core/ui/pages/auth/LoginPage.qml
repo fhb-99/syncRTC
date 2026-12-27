@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "components"
 
@@ -218,6 +218,10 @@ Item {
                     enabled: !root.loginPending
                     placeholderText: "邮箱"
                     font.pixelSize: 15
+                    color: "#0f172a"
+                    placeholderTextColor: "#94a3b8"
+                    selectionColor: "#bfdbfe"
+                    selectedTextColor: "#0f172a"
                     verticalAlignment: TextInput.AlignVCenter
                     leftPadding: 16
                     rightPadding: 16

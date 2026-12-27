@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 ColumnLayout {
@@ -25,8 +25,13 @@ ColumnLayout {
             Layout.preferredHeight: 52
             placeholderText: root.placeholderText
             font.pixelSize: 15
+            color: "#0f172a"
+            placeholderTextColor: "#94a3b8"
+            selectionColor: "#bfdbfe"
+            selectedTextColor: "#0f172a"
             verticalAlignment: TextInput.AlignVCenter
             leftPadding: 16
+            rightPadding: 16
             topPadding: 0
             bottomPadding: 0
             selectByMouse: true
