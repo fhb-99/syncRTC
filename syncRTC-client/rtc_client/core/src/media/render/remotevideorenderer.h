@@ -24,6 +24,7 @@ public:
 
     void renderLocalFrame(const QVideoFrame &frame);
     void renderRemoteFrame(int publisherUid, const QVideoFrame &frame);
+    void clearRemoteFrame(int publisherUid);
     void clearLocalFrame();
     void clearFrames();
     bool localVideoAvailable() const;

@@ -1,3 +1,4 @@
+#include "mediadiagnostics.h"
 #include "rtctransportworker.h"
 
 #include "mediasession.h"
@@ -16,10 +17,8 @@ RtcTransportWorker::RtcTransportWorker(QObject *parent)
             this, &RtcTransportWorker::localAnswerReady);
     connect(m_mediaSession, &MediaSession::localCandidateReady,
             this, &RtcTransportWorker::localCandidateReady);
-    connect(m_mediaSession, &MediaSession::remoteVideoEncodedFrameReady,
-            this, &RtcTransportWorker::remoteVideoEncodedFrameReady);
-    connect(m_mediaSession, &MediaSession::remoteAudioEncodedFrameReady,
-            this, &RtcTransportWorker::remoteAudioEncodedFrameReady);
+    connect(m_mediaSession, &MediaSession::remoteTrackReady,
+            this, &RtcTransportWorker::remoteTrackReady);
 }
 
 RtcTransportWorker::~RtcTransportWorker()
@@ -38,6 +37,7 @@ void RtcTransportWorker::enqueueVideoRtpPackets(const QVector<QByteArray> &packe
         std::lock_guard<std::mutex> lock(m_queueMutex);
         // 视频来不及发送时直接丢弃完整旧帧，优先让远端尽快看到最新画面。
         if (m_videoRtpFrames.size() >= MaxQueuedVideoFrames) {
+            mediaCount("transport", "local", "video_frames_dropped");
             m_videoRtpFrames.dequeue();
         }
         m_videoRtpFrames.enqueue(packets);

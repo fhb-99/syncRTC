@@ -6,6 +6,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake ${CMAKE_MODULE_PATH})
 
+# 测试构建可注入私有运行配置，不修改或提交源码中的配置文件。
+set(SYNCRTC_RUNTIME_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/config.ini" CACHE FILEPATH "Runtime configuration")
+set(SYNCRTC_DIAGNOSTIC_BUILD "local-media-diagnostics" CACHE STRING "Diagnostic build label")
+set_source_files_properties("${SYNCRTC_RUNTIME_CONFIG}" PROPERTIES QT_RESOURCE_ALIAS "config/config.ini")
+
 option(SYNCRTC_ENABLE_FFMPEG "Enable FFmpeg codec dependencies" ON)
 
 if(WIN32)
@@ -103,7 +108,7 @@ qt_add_qml_module(apprtc_client
         SOURCES core/src/models/global.h
         SOURCES core/src/models/deviceidstore.h core/src/models/deviceidstore.cpp
         SOURCES core/src/models/sessioncredentialstore.h core/src/models/sessioncredentialstore.cpp
-        RESOURCES config/config.ini
+        RESOURCES "${SYNCRTC_RUNTIME_CONFIG}"
         SOURCES core/src/models/Data.h
         SOURCES core/src/network/tcpmgr.h core/src/network/tcpmgr.cpp
         SOURCES core/src/controllers/meeting/recoverycontroller.h core/src/controllers/meeting/recoverycontroller.cpp
@@ -115,6 +120,7 @@ qt_add_qml_module(apprtc_client
         SOURCES core/src/controllers/meeting/chatcontroller.h core/src/controllers/meeting/chatcontroller.cpp
         SOURCES core/src/controllers/contacts/contactscontroller.h core/src/controllers/contacts/contactscontroller.cpp
         SOURCES core/src/media/media_stack_probe.cpp
+        SOURCES core/src/media/mediadiagnostics.h core/src/media/mediadiagnostics.cpp
         SOURCES core/src/media/mediacontroller.h core/src/media/mediacontroller.cpp
         SOURCES core/src/media/mediasession.h core/src/media/mediasession.cpp
         SOURCES core/src/media/mediadevicecapture.h core/src/media/mediadevicecapture.cpp
@@ -132,6 +138,8 @@ add_custom_command(TARGET apprtc_client POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/config"
         "$<TARGET_FILE_DIR:apprtc_client>/config"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${SYNCRTC_RUNTIME_CONFIG}" "$<TARGET_FILE_DIR:apprtc_client>/config/config.ini"
     COMMENT "Copying runtime config files to output directory"
 )
 
@@ -145,6 +153,11 @@ set_target_properties(apprtc_client PROPERTIES
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
 )
+
+target_compile_definitions(apprtc_client PRIVATE SYNCRTC_DIAGNOSTIC_BUILD="${SYNCRTC_DIAGNOSTIC_BUILD}")
+if(ANDROID)
+    target_link_libraries(apprtc_client PRIVATE log)
+endif()
 
 target_link_libraries(apprtc_client
     PRIVATE
@@ -377,6 +390,7 @@ if(BUILD_TESTING)
         core/tests/remotevideorenderer_test.cpp
         core/src/media/render/remotevideorenderer.h
         core/src/media/render/remotevideorenderer.cpp
+        core/src/media/mediadiagnostics.h core/src/media/mediadiagnostics.cpp
     )
 
     target_link_libraries(remotevideorenderer_test
@@ -386,6 +400,63 @@ if(BUILD_TESTING)
     )
 
     add_test(NAME remotevideorenderer_test COMMAND remotevideorenderer_test)
+
+    qt_add_executable(mediadiagnostics_test
+        core/tests/mediadiagnostics_test.cpp
+        core/src/media/mediadiagnostics.h core/src/media/mediadiagnostics.cpp
+    )
+    target_link_libraries(mediadiagnostics_test PRIVATE Qt6::Test)
+    add_test(NAME mediadiagnostics_test COMMAND mediadiagnostics_test)
+
+    qt_add_executable(videotiming_test
+        core/tests/videotiming_test.cpp
+        core/src/media/videoencodeworker.h core/src/media/videoencodeworker.cpp
+        core/src/media/rtctransportworker.h core/src/media/rtctransportworker.cpp
+        core/src/media/mediasession.h core/src/media/mediasession.cpp
+        core/src/media/mediadiagnostics.h core/src/media/mediadiagnostics.cpp
+        core/src/media/receive/videoreceivepipeline.h core/src/media/receive/videoreceivepipeline.cpp
+        core/src/media/receive/avsyncscheduler.h core/src/media/receive/avsyncscheduler.cpp
+    )
+    target_link_libraries(videotiming_test PRIVATE Qt6::Test Qt6::Multimedia Qt6::Network FFmpeg::FFmpeg)
+    if(TARGET LibDataChannel::LibDataChannel)
+        target_link_libraries(videotiming_test PRIVATE LibDataChannel::LibDataChannel)
+    else()
+        target_link_libraries(videotiming_test PRIVATE datachannel)
+    endif()
+    add_test(NAME videotiming_test COMMAND videotiming_test -o -,txt)
+    set_tests_properties(videotiming_test PROPERTIES TIMEOUT 30)
+
+    qt_add_executable(avsyncscheduler_test
+        core/tests/avsyncscheduler_test.cpp
+        core/src/media/mediadiagnostics.h core/src/media/mediadiagnostics.cpp
+        core/src/media/receive/avsyncscheduler.h core/src/media/receive/avsyncscheduler.cpp
+    )
+    target_link_libraries(avsyncscheduler_test PRIVATE Qt6::Test Qt6::Multimedia)
+    add_test(NAME avsyncscheduler_test COMMAND avsyncscheduler_test)
+    set_tests_properties(avsyncscheduler_test PROPERTIES TIMEOUT 240)
+
+    qt_add_executable(avsyncintegration_test
+        core/tests/avsyncintegration_test.cpp
+        core/src/media/videoencodeworker.h core/src/media/videoencodeworker.cpp
+        core/src/media/rtctransportworker.h core/src/media/rtctransportworker.cpp
+        core/src/media/mediasession.h core/src/media/mediasession.cpp
+        core/src/media/mediadiagnostics.h core/src/media/mediadiagnostics.cpp
+        core/src/media/receive/videoreceivepipeline.h core/src/media/receive/videoreceivepipeline.cpp
+        core/src/media/receive/audioreceivepipeline.h core/src/media/receive/audioreceivepipeline.cpp
+        core/src/media/receive/remotemediareceiver.h core/src/media/receive/remotemediareceiver.cpp
+        core/src/media/receive/avsyncscheduler.h core/src/media/receive/avsyncscheduler.cpp
+    )
+    target_link_libraries(avsyncintegration_test PRIVATE Qt6::Test Qt6::Multimedia Qt6::Network FFmpeg::FFmpeg)
+    if(TARGET LibDataChannel::LibDataChannel)
+        target_link_libraries(avsyncintegration_test PRIVATE LibDataChannel::LibDataChannel)
+    else()
+        target_link_libraries(avsyncintegration_test PRIVATE datachannel)
+    endif()
+    # Windows 图形子系统可能吞掉 QtTest 的标准输出，保留每个断言和失败行号。
+    set_target_properties(avsyncintegration_test PROPERTIES WIN32_EXECUTABLE FALSE)
+    add_test(NAME avsyncintegration_test COMMAND avsyncintegration_test
+        -o -,txt -o avsyncintegration-test-result.txt,txt)
+    set_tests_properties(avsyncintegration_test PROPERTIES TIMEOUT 90)
 endif()
 
 include(GNUInstallDirs)

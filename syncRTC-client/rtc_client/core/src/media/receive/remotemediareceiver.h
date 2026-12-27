@@ -19,6 +19,8 @@ public:
     explicit RemoteMediaReceiver(int publisherUid, QObject *parent = nullptr);
     ~RemoteMediaReceiver() override;
 
+    bool receiveTrack(const RemoteTrackPtr &track);
+    bool closeTrack(const RemoteTrackPtr &track);
     void receiveVideoFrame(const QByteArray &frame, quint32 rtpTimestamp);
     void receiveAudioFrame(const QByteArray &frame, quint32 rtpTimestamp);
 
@@ -29,6 +31,8 @@ signals:
 
 private:
     int m_publisherUid = 0;
+    RemoteTrackPtr m_videoTrack, m_audioTrack;
+    quint64 m_videoGeneration = 0;
     VideoReceivePipeline m_videoPipeline;
     AudioReceivePipeline m_audioPipeline;
     AvSyncScheduler m_syncScheduler;

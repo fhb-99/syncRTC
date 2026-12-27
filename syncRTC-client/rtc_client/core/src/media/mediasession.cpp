@@ -1,7 +1,9 @@
+#include "mediadiagnostics.h"
 #include "mediasession.h"
 #include "../models/global.h"
 
 #include <qdebug.h>
+#include <map>
 
 #if __has_include(<rtc/rtc.hpp>)
 #include <rtc/rtc.hpp>
@@ -9,16 +11,60 @@
 #include <rtc/rtc.h>
 #endif
 
+namespace {
+// 放在解包器前只读计数，不消费或改写 RTP；用于区分未收包与收包后未组出完整帧。
+class RtpDiagnosticHandler : public rtc::MediaHandler
+{
+public:
+    explicit RtpDiagnosticHandler(QString stream) : m_stream(std::move(stream))
+    {
+        mediaCount("rtp-receive", m_stream, "packets", 0);
+    }
+    void incoming(rtc::message_vector &messages, const rtc::message_callback &) override
+    {
+        for (const auto &message : messages) {
+            if (message->type == rtc::Message::Control) {
+                mediaCount("rtp-receive", m_stream, "rtcp");
+                continue;
+            }
+            if (message->type != rtc::Message::Binary || message->size() < sizeof(rtc::RtpHeader)) continue;
+            const auto *header = reinterpret_cast<const rtc::RtpHeader *>(message->data());
+            mediaCount("rtp-receive", m_stream, "packets");
+            mediaValue("rtp-receive", m_stream, "last_sequence", header->seqNumber());
+            mediaValue("rtp-receive", m_stream, "last_timestamp", header->timestamp());
+            mediaValue("rtp-receive", m_stream, "ssrc", header->ssrc());
+        }
+    }
+private:
+    QString m_stream;
+};
+}
+
+// 库线程只在短临界区内投递信号。停止时先撤销 owner，释放库对象时不持锁，
+// 避免等待在途回调和释放 PeerConnection 互相阻塞。
+struct MediaSession::Callbacks {
+    std::mutex mutex;
+    MediaSession *owner = nullptr;
+    std::map<std::pair<int, bool>, RemoteTrackPtr> tracks;
+};
+
 MediaSession::MediaSession(QObject *parent)
     : QObject(parent)
 {
 }
 
-MediaSession::~MediaSession() = default;
+MediaSession::~MediaSession()
+{
+    if (m_callbacks) stopMediaSession();
+}
 
 void MediaSession::startMediaSession(const QString &meetingId)
 {
-    m_meetingId = meetingId;
+    if (m_callbacks) stopMediaSession();
+    auto callbacks = m_callbacks = std::make_shared<Callbacks>();
+    callbacks->owner = this;
+    const quint64 generation = ++m_diagnosticGeneration;
+    qInfo() << "[media-session-start] meeting=" << meetingId << "generation=" << generation;
 
     rtc::Configuration config;
     config.disableAutoNegotiation = true;
@@ -44,70 +90,93 @@ void MediaSession::startMediaSession(const QString &meetingId)
     }
 
     m_peerConnection = std::make_shared<rtc::PeerConnection>(config);
+    m_peerConnection->onStateChange([generation](rtc::PeerConnection::State state) {
+        qInfo() << "[media-pc-state] generation=" << generation << "state=" << int(state);
+    });
+    m_peerConnection->onIceStateChange([generation](rtc::PeerConnection::IceState state) {
+        qInfo() << "[media-ice-state] generation=" << generation << "state=" << int(state);
+    });
 
-    m_peerConnection->onLocalDescription([this](rtc::Description description) {
+    m_peerConnection->onLocalDescription([callbacks, generation, meetingId](rtc::Description description) {
         const QString sdp = QString::fromStdString(std::string(description));
-        if (description.type() == rtc::Description::Type::Answer) {
-            // MediaServer 主动 Offer 的本地响应必须走独立的 Answer 请求，
-            // 不能误用初次建连时的客户端 Offer 协议号。
-            emit localAnswerReady(m_meetingId, sdp);
-            return;
-        }
-
-        qDebug() << "========== LOCAL DESCRIPTION ==========";
-        qDebug() << "type:"
-                 << QString::fromStdString(
-                        rtc::Description::typeToString(
-                            description.type()));
-
-        qDebug() << "pc address:"
-                 << static_cast<void*>(m_peerConnection.get());
-
-        emit localOfferReady(m_meetingId, sdp);
+        qInfo() << "[media-local-description] generation=" << generation
+                << "type=" << int(description.type()) << "bytes=" << sdp.toUtf8().size();
+        std::lock_guard<std::mutex> lock(callbacks->mutex);
+        if (!callbacks->owner) return;
+        if (description.type() == rtc::Description::Type::Answer)
+            emit callbacks->owner->localAnswerReady(meetingId, sdp, generation);
+        else
+            emit callbacks->owner->localOfferReady(meetingId, sdp, generation);
     });
 
-    m_peerConnection->onLocalCandidate([this](rtc::Candidate candidate) {
-        emit localCandidateReady(m_meetingId,
-                                 QString::fromStdString(std::string(candidate)),
-                                 QString::fromStdString(candidate.mid()));
+    m_peerConnection->onLocalCandidate([callbacks, generation, meetingId](rtc::Candidate candidate) {
+        std::lock_guard<std::mutex> lock(callbacks->mutex);
+        if (callbacks->owner)
+            emit callbacks->owner->localCandidateReady(meetingId,
+                QString::fromStdString(std::string(candidate)),
+                QString::fromStdString(candidate.mid()), generation);
     });
 
-    m_peerConnection->onTrack([this](std::shared_ptr<rtc::Track> track) {
+    m_peerConnection->onTrack([callbacks, generation](std::shared_ptr<rtc::Track> track) {
         const QString mid = QString::fromStdString(track->mid());
-        const int publisherUid = mid.mid(mid.lastIndexOf('-') + 1).toInt();
+        // MediaRoom 按房间递增分配 SSRC，服务端 MID 为 type-ssrc-uid。
+        const auto parts = mid.split('-');
+        const auto type = QString::fromStdString(track->description().type());
+        if (parts.size() != 3 || parts[0] != type || (type != "video" && type != "audio")) return;
+        auto inbox = std::make_shared<RemoteTrack>();
+        inbox->uid = parts[2].toInt();
+        inbox->video = type == "video";
+        inbox->generation = parts[1].toUInt();
+        if (inbox->uid <= 0 || !inbox->generation) return;
+        const QString stream = QString::number(inbox->uid) + "/g" + QString::number(generation) + "/" + mid;
+        qInfo() << "[media-remote-track] generation=" << generation << "uid=" << inbox->uid
+                << "mid=" << mid << "type=" << type;
+        mediaCount("receive", stream, inbox->video ? "video_frames" : "audio_frames", 0);
+        auto handler = std::make_shared<RtpDiagnosticHandler>(stream);
+        if (inbox->video)
+            handler->addToChain(std::make_shared<rtc::H264RtpDepacketizer>());
+        else
+            handler->addToChain(std::make_shared<rtc::OpusRtpDepacketizer>());
+        track->setMediaHandler(handler);
+        track->onOpen([stream] { qInfo() << "[media-remote-track-open] stream=" << stream; });
 
-        if (track->description().type() == "video") {
-            // libdatachannel 已在 PeerConnection 内部完成 DTLS/SRTP 解密，Track 收到的是 RTP 包。
-            // H264RtpDepacketizer 会去掉 RTP 头，并把同一个 RTP 时间戳下的单 NALU、STAP-A
-            // 或 FU-A 分片重新组合成一帧 H.264 Annex-B 编码数据，再触发 onFrame。
-            track->setMediaHandler(std::make_shared<rtc::H264RtpDepacketizer>());
-            track->onFrame([this, publisherUid](rtc::binary frame, rtc::FrameInfo frameInfo) {
-                // 回调运行在 libdatachannel 的收包线程。QByteArray 在这里复制编码帧，
-                // 后续接收模块可以通过 Qt 队列连接把它安全地交给解码线程。
-                emit remoteVideoEncodedFrameReady(
-                    publisherUid,
-                    QByteArray(reinterpret_cast<const char *>(frame.data()),
-                               static_cast<qsizetype>(frame.size())),
-                    frameInfo.timestamp);
-            });
-        } else {
-            // OpusRtpDepacketizer 去掉 RTP 头后，每次 onFrame 交出一个完整 Opus 编码帧。
-            // 此处不做解码、播放或音画同步，只把编码帧继续交给客户端接收链路。
-            track->setMediaHandler(std::make_shared<rtc::OpusRtpDepacketizer>());
-            track->onFrame([this, publisherUid](rtc::binary frame, rtc::FrameInfo frameInfo) {
-                emit remoteAudioEncodedFrameReady(
-                    publisherUid,
-                    QByteArray(reinterpret_cast<const char *>(frame.data()),
-                               static_cast<qsizetype>(frame.size())),
-                    frameInfo.timestamp);
-            });
+        // 同一用户同类轨只保留当前对象。旧轨的析构可能触发库回调，必须在锁外释放。
+        std::shared_ptr<rtc::Track> retired;
+        {
+            std::lock_guard<std::mutex> lock(callbacks->mutex);
+            if (!callbacks->owner) return;
+            auto &current = callbacks->tracks[{inbox->uid, inbox->video}];
+            if (current && current->generation >= inbox->generation) return;
+            if (current) current->deactivate();
+            current = inbox;
+            auto &slot = callbacks->owner->m_remoteTracks[{inbox->uid, inbox->video}];
+            retired = std::exchange(slot, track);
+            emit callbacks->owner->remoteTrackReady(inbox);
         }
-
-        // 服务端 Offer 中每个新增 m-line 都会创建一个接收 Track。配置完回调后仍需持有 Track，
-        // 否则对象释放会让该媒体线路停止接收，生成 Answer 时也可能将对应 m-line 标记为拒绝。
-        std::lock_guard<std::mutex> lock(m_remoteTracksMutex);
-        m_remoteTracks.push_back(std::move(track));
-        qDebug() << "远端音视频数据包已接受";
+        const std::weak_ptr<RemoteTrack> weakInbox = inbox;
+        track->onClosed([callbacks, weakInbox] {
+            const auto inbox = weakInbox.lock();
+            if (!inbox) return;
+            std::lock_guard<std::mutex> lock(callbacks->mutex);
+            if (inbox->deactivate() && callbacks->owner)
+                emit callbacks->owner->remoteTrackReady(inbox);
+        });
+        track->onFrame([callbacks, weakInbox, stream](rtc::binary frame, rtc::FrameInfo info) {
+            const auto inbox = weakInbox.lock();
+            if (!inbox || !inbox->active || frame.empty()) return;
+            mediaCount("receive", stream, inbox->video ? "video_frames" : "audio_frames");
+            if (inbox->video) mediaCount("receive", stream, "video_bytes", frame.size());
+            mediaValue("receive", stream, "rtp_timestamp", info.timestamp);
+            // 一个批次只投递一次唤醒。入队和失效共用同一把锁，旧回调不能回填。
+            QByteArray data(reinterpret_cast<const char *>(frame.data()), qsizetype(frame.size()));
+            const auto result = inbox->push({std::move(data), info.timestamp});
+            if (result == RemoteTrack::PushResult::Dropped)
+                mediaCount("receive", stream, "handoff_overflow");
+            if (result != RemoteTrack::PushResult::Wake) return;
+            std::lock_guard<std::mutex> lock(callbacks->mutex);
+            if (callbacks->owner && inbox->active)
+                emit callbacks->owner->remoteTrackReady(inbox);
+        });
     });
 
     rtc::Description::Video video("video");
@@ -124,25 +193,32 @@ void MediaSession::startMediaSession(const QString &meetingId)
     // offer/candidate仍由上层通过TcpMgr发给RealtimeServer，它们只是协商信令，不承载音视频数据。
     m_videoTrack = m_peerConnection->addTrack(video);
     m_audioTrack = m_peerConnection->addTrack(audio);
+    m_videoTrack->onOpen([generation] { qInfo() << "[media-publish-open] type=video generation=" << generation; });
+    m_audioTrack->onOpen([generation] { qInfo() << "[media-publish-open] type=audio generation=" << generation; });
     m_peerConnection->setLocalDescription();
 }
 
 void MediaSession::stopMediaSession()
 {
-    // Track 只由 RtcTransportWorker 访问；释放后，该线程中的 RTP 队列不会再写入旧连接。
+    qInfo() << "[media-session-stop] generation=" << m_diagnosticGeneration;
+    if (m_callbacks) {
+        std::lock_guard<std::mutex> lock(m_callbacks->mutex);
+        m_callbacks->owner = nullptr;
+        for (const auto &entry : m_callbacks->tracks) entry.second->deactivate();
+        m_callbacks->tracks.clear();
+    }
+    m_callbacks.reset();
     m_videoTrack.reset();
     m_audioTrack.reset();
     m_peerConnection.reset();
-    {
-        std::lock_guard<std::mutex> lock(m_remoteTracksMutex);
-        m_remoteTracks.clear();
-    }
-    m_meetingId.clear();
+    m_remoteTracks.clear();
 }
 
 void MediaSession::setRemoteDescription(const QString &sdp, const QString &type)
 {
     // SDP 是整场 WebRTC 协商的说明书：包含编解码器、媒体方向、DTLS 指纹等信息。
+    qInfo() << "[media-answer-apply] generation=" << m_diagnosticGeneration
+            << "type=" << type << "sdp_bytes=" << sdp.toUtf8().size();
     m_peerConnection->setRemoteDescription(
         rtc::Description(sdp.toStdString(), type.toStdString()));
 }
@@ -151,7 +227,9 @@ void MediaSession::setRemoteOffer(const QString &sdp)
 {
     // 先应用 MediaServer 的 Offer，使 libdatachannel 创建新增的接收 Track；
     // 再显式生成 Answer。客户端关闭了自动协商，所以这一步不能省略。
+    qInfo() << "[media-offer-apply] generation=" << m_diagnosticGeneration << "sdp_bytes=" << sdp.toUtf8().size();
     m_peerConnection->setRemoteDescription(rtc::Description(sdp.toStdString(), "offer"));
+    qInfo() << "[media-offer-applied] generation=" << m_diagnosticGeneration;
     m_peerConnection->setLocalDescription();
 }
 
@@ -165,19 +243,24 @@ void MediaSession::addRemoteCandidate(const QString &candidate, const QString &m
 void MediaSession::sendVideoRtp(const QByteArray &packet)
 {
     if (packet.isEmpty() || !m_videoTrack || !m_videoTrack->isOpen()) {
+        mediaCount("send", "local", "video_not_open");
         return;
     }
 
-    m_videoTrack->send(reinterpret_cast<const rtc::byte *>(packet.constData()),
-                       static_cast<size_t>(packet.size()));
+    const bool accepted = m_videoTrack->send(reinterpret_cast<const rtc::byte *>(packet.constData()),
+                                            static_cast<size_t>(packet.size()));
+    mediaCount("send", "local", accepted ? "video_accepted" : "video_not_accepted");
+    mediaCount("send", "local", "video_bytes_attempted", packet.size());
 }
 
 void MediaSession::sendAudioRtp(const QByteArray &packet)
 {
     if (packet.isEmpty() || !m_audioTrack || !m_audioTrack->isOpen()) {
+        mediaCount("send", "local", "audio_not_open");
         return;
     }
 
-    m_audioTrack->send(reinterpret_cast<const rtc::byte *>(packet.constData()),
-                       static_cast<size_t>(packet.size()));
+    const bool accepted = m_audioTrack->send(reinterpret_cast<const rtc::byte *>(packet.constData()),
+                                            static_cast<size_t>(packet.size()));
+    mediaCount("send", "local", accepted ? "audio_accepted" : "audio_not_accepted");
 }

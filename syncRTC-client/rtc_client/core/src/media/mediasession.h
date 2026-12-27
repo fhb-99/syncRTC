@@ -2,12 +2,13 @@
 #define MEDIASESSION_H
 
 #include <QByteArray>
+#include "receive/remotetrack.h"
 #include <QObject>
 #include <QString>
 
 #include <memory>
 #include <mutex>
-#include <vector>
+#include <map>
 
 namespace rtc {
 class PeerConnection;
@@ -32,24 +33,22 @@ public:
 
 signals:
     // offer/candidate 仍走现有 RealtimeServer 控制链路，不由传输类直接发送。
-    void localOfferReady(const QString &meetingId, const QString &sdp);
-    void localAnswerReady(const QString &meetingId, const QString &sdp);
+    void localOfferReady(const QString &meetingId, const QString &sdp, quint64 generation);
+    void localAnswerReady(const QString &meetingId, const QString &sdp, quint64 generation);
     void localCandidateReady(const QString &meetingId, const QString &candidate,
-                             const QString &mid);
+                             const QString &mid, quint64 generation);
     // 这里交出的仍是编码数据：视频为 H.264 Annex-B 帧，音频为单个 Opus 帧。
     // 解码、音画同步和播放由后续 receive 目录中的接收链路负责。
-    void remoteVideoEncodedFrameReady(int publisherUid, const QByteArray &frame,
-                                      quint32 rtpTimestamp);
-    void remoteAudioEncodedFrameReady(int publisherUid, const QByteArray &frame,
-                                      quint32 rtpTimestamp);
+    void remoteTrackReady(const RemoteTrackPtr &track);
 
 private:
-    QString m_meetingId;
+    quint64 m_diagnosticGeneration = 0;
+    struct Callbacks;
+    std::shared_ptr<Callbacks> m_callbacks;
     std::shared_ptr<rtc::PeerConnection> m_peerConnection;
     std::shared_ptr<rtc::Track> m_videoTrack;
     std::shared_ptr<rtc::Track> m_audioTrack;
-    std::vector<std::shared_ptr<rtc::Track>> m_remoteTracks;
-    std::mutex m_remoteTracksMutex;
+    std::map<std::pair<int, bool>, std::shared_ptr<rtc::Track>> m_remoteTracks;
 };
 
 #endif // MEDIASESSION_H

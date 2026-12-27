@@ -1,3 +1,4 @@
+#include "../mediadiagnostics.h"
 #include "videoreceivepipeline.h"
 
 #include "../../models/global.h"
@@ -10,8 +11,7 @@
 
 namespace {
 
-// 视频解码只允许少量帧排队。会议场景更关心实时性，解码来不及时丢掉最旧的
-// 编码帧，可以避免队列持续增长并把画面延迟累积到数秒以后。
+// 按完整访问单元限制积压，不能像已解码画面一样随意跳过中间参考帧。
 constexpr std::size_t MaxEncodedVideoFrames = 3;
 
 }
@@ -51,16 +51,47 @@ VideoReceivePipeline::~VideoReceivePipeline()
     avcodec_free_context(&m_codecContext);
 }
 
-void VideoReceivePipeline::receiveEncodedFrame(const QByteArray &frame, quint32 rtpTimestamp)
+void VideoReceivePipeline::receiveEncodedFrame(const QByteArray &frame, quint32 rtpTimestamp,
+                                                const RemoteTrackPtr &track)
 {
+    mediaCount("decode", objectName(), "input");
+    mediaValue("decode", objectName(), "input_rtp", rtpTimestamp);
+    // 只检查 Annex-B 起始码与 NAL 类型，不输出媒体内容，用来判断重入会是否收到参数集和 IDR。
+    bool idr = false;
+    for (qsizetype i = 0; i + 3 < frame.size(); ++i) {
+        if (frame[i] == 0 && frame[i+1] == 0 && frame[i+2] == 1) {
+            const int nalType = static_cast<unsigned char>(frame[i+3]) & 0x1f;
+            if (nalType == 5) {
+                idr = true;
+                mediaCount("decode", objectName(), "nal_idr");
+            }
+            if (nalType == 7) mediaCount("decode", objectName(), "nal_sps");
+            if (nalType == 8) mediaCount("decode", objectName(), "nal_pps");
+        }
+    }
     // 到这里，SRTP 解密、RTP 去头以及 H.264 分片重组都已由 libdatachannel 完成。
     // 此处只把完整编码帧放入有限队列，真正的 FFmpeg 调用全部发生在解码线程。
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
-        if (m_encodedFrames.size() >= MaxEncodedVideoFrames) {
-            m_encodedFrames.pop_front();
+        if (track && !track->active) return;
+        if (m_inputTrack != track) {
+            m_encodedFrames.clear();
+            m_inputTrack = track;
+            m_waitingForIdr = false;
         }
-        m_encodedFrames.push_back(EncodedFrame{frame, rtpTimestamp});
+        if (m_waitingForIdr || m_encodedFrames.size() >= MaxEncodedVideoFrames) {
+            if (!idr) {
+                mediaCount("decode", objectName(), "encoded_dropped");
+                m_waitingForIdr = true;
+                return;
+            }
+            m_waitingForIdr = false;
+            if (m_encodedFrames.size() >= MaxEncodedVideoFrames) {
+                mediaCount("decode", objectName(), "encoded_dropped", m_encodedFrames.size());
+                m_encodedFrames.clear();
+            }
+        }
+        m_encodedFrames.push_back(EncodedFrame{frame, rtpTimestamp, track});
     }
     m_queueCondition.notify_one();
 }
@@ -83,8 +114,21 @@ void VideoReceivePipeline::decodeLoop()
             m_encodedFrames.pop_front();
         }
 
+        if (encodedFrame.track && !encodedFrame.track->active) continue;
+        if (encodedFrame.track != m_decoderTrack) {
+            // 仅由解码线程切换参考状态，不能让新流沿用旧流的参考帧或重采样缓存。
+            avcodec_flush_buffers(m_codecContext);
+            m_decoderTrack = encodedFrame.track;
+        }
         decodeFrame(encodedFrame);
     }
+}
+
+std::optional<quint32> VideoReceivePipeline::decodedTimestamp(const AVFrame &frame)
+{
+    const auto pts = frame.pts != AV_NOPTS_VALUE ? frame.pts : frame.best_effort_timestamp;
+    if (pts == AV_NOPTS_VALUE) return std::nullopt;
+    return quint32(pts);
 }
 
 void VideoReceivePipeline::decodeFrame(const EncodedFrame &encodedFrame)
@@ -99,23 +143,35 @@ void VideoReceivePipeline::decodeFrame(const EncodedFrame &encodedFrame)
                 encodedFrame.data.constData(),
                 static_cast<std::size_t>(encodedFrame.data.size()));
     m_packet->pts = encodedFrame.rtpTimestamp;
-    m_packet->dts = encodedFrame.rtpTimestamp;
+    m_packet->dts = AV_NOPTS_VALUE; // RTP 提供显示时刻，不能伪造解码顺序。
 
-    if (avcodec_send_packet(m_codecContext, m_packet) < 0) {
+    const int sendResult = avcodec_send_packet(m_codecContext, m_packet);
+    if (sendResult < 0) {
+        mediaCount("decode", objectName(), "send_errors");
+        mediaValue("decode", objectName(), "last_error", sendResult);
         return;
     }
 
     // 一次 send_packet 之后必须持续 receive_frame，直到解码器返回 EAGAIN。
     // 当前发送端关闭了 B 帧，一个 Access Unit 通常只产出一张图像，但这里仍按
     // FFmpeg 的标准调用方式取完本次能够输出的全部帧。
-    while (avcodec_receive_frame(m_codecContext, m_decodedFrame) == 0) {
+    int receiveResult;
+    while ((receiveResult = avcodec_receive_frame(m_codecContext, m_decodedFrame)) == 0) {
         // 发送端固定编码为 YUV420P，解码后继续保持同一格式，避免为了显示提前转 RGB。
         // 三个平面分别保存 Y、U、V；色度平面的宽高均为亮度平面的一半。
         if (m_decodedFrame->format != AV_PIX_FMT_YUV420P) {
+            mediaCount("decode", objectName(), "unsupported_pixel_format");
             av_frame_unref(m_decodedFrame);
             continue;
         }
 
+        // 延迟输出或一次输入解出多帧时，必须使用输出帧自己的显示时刻。
+        const auto pts = decodedTimestamp(*m_decodedFrame);
+        if (!pts) {
+            mediaCount("decode", objectName(), "missing_pts");
+            av_frame_unref(m_decodedFrame);
+            continue;
+        }
         const int width = m_decodedFrame->width;
         const int height = m_decodedFrame->height;
         QVideoFrame videoFrame(QVideoFrameFormat(
@@ -138,7 +194,20 @@ void VideoReceivePipeline::decodeFrame(const EncodedFrame &encodedFrame)
         }
         videoFrame.unmap();
 
-        emit frameDecoded(videoFrame, encodedFrame.rtpTimestamp);
+        mediaCount("decode", objectName(), "output");
+        mediaValue("decode", objectName(), "output_rtp", *pts);
+        const bool overflow = m_decoded.post(this, std::move(videoFrame), *pts,
+            encodedFrame.track, [this](const auto &item) {
+                const auto delay = std::chrono::steady_clock::now() - item.decoded;
+                mediaValue("decode", objectName(), "handoff_us",
+                           std::chrono::duration_cast<std::chrono::microseconds>(delay).count());
+                emit frameDecoded(item.data, item.rtp);
+            });
+        if (overflow) mediaCount("decode", objectName(), "decoded_overflow");
         av_frame_unref(m_decodedFrame);
+    }
+    if (receiveResult != AVERROR(EAGAIN) && receiveResult != AVERROR_EOF) {
+        mediaCount("decode", objectName(), "receive_errors");
+        mediaValue("decode", objectName(), "last_error", receiveResult);
     }
 }

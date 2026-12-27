@@ -1,3 +1,4 @@
+#include "../mediadiagnostics.h"
 #include "audioreceivepipeline.h"
 
 #include "../../models/global.h"
@@ -47,7 +48,8 @@ AudioReceivePipeline::~AudioReceivePipeline()
     avcodec_free_context(&m_codecContext);
 }
 
-void AudioReceivePipeline::receiveEncodedFrame(const QByteArray &frame, quint32 rtpTimestamp)
+void AudioReceivePipeline::receiveEncodedFrame(const QByteArray &frame, quint32 rtpTimestamp,
+                                                const RemoteTrackPtr &track)
 {
     // OpusRtpDepacketizer 已去掉 RTP 头，frame 是单个完整的 Opus 编码帧。
     // 三帧对应当前 20ms 编码配置下约 60ms 音频，既给解码线程留出短暂调度余量，
@@ -57,7 +59,7 @@ void AudioReceivePipeline::receiveEncodedFrame(const QByteArray &frame, quint32 
         if (m_encodedFrames.size() >= MaxEncodedAudioFrames) {
             m_encodedFrames.pop_front();
         }
-        m_encodedFrames.push_back(EncodedFrame{frame, rtpTimestamp});
+        m_encodedFrames.push_back(EncodedFrame{frame, rtpTimestamp, track});
     }
     m_queueCondition.notify_one();
 }
@@ -80,6 +82,13 @@ void AudioReceivePipeline::decodeLoop()
             m_encodedFrames.pop_front();
         }
 
+        if (encodedFrame.track && !encodedFrame.track->active) continue;
+        if (encodedFrame.track != m_decoderTrack) {
+            // 仅由解码线程切换参考状态，不能让新流沿用旧流的参考帧或重采样缓存。
+            avcodec_flush_buffers(m_codecContext);
+            swr_free(&m_resampleContext);
+            m_decoderTrack = encodedFrame.track;
+        }
         decodeFrame(encodedFrame);
     }
 }
@@ -94,7 +103,7 @@ void AudioReceivePipeline::decodeFrame(const EncodedFrame &encodedFrame)
                 encodedFrame.data.constData(),
                 static_cast<std::size_t>(encodedFrame.data.size()));
     m_packet->pts = encodedFrame.rtpTimestamp;
-    m_packet->dts = encodedFrame.rtpTimestamp;
+    m_packet->dts = AV_NOPTS_VALUE; // RTP 提供显示时刻，不能伪造解码顺序。
 
     if (avcodec_send_packet(m_codecContext, m_packet) < 0) {
         return;
@@ -139,7 +148,14 @@ void AudioReceivePipeline::decodeFrame(const EncodedFrame &encodedFrame)
             m_decodedFrame->nb_samples);
         if (convertedSamples > 0) {
             pcmData.resize(convertedSamples * int(sizeof(qint16)));
-            emit pcmDecoded(pcmData, encodedFrame.rtpTimestamp);
+            // 音频播放以声卡实际消费量为准，无有效 PTS 时仅回退到输入包标识。
+            const auto pts = m_decodedFrame->pts == AV_NOPTS_VALUE
+                ? encodedFrame.rtpTimestamp : quint32(m_decodedFrame->pts);
+            const bool overflow = m_decoded.post(this, std::move(pcmData), pts,
+                encodedFrame.track, [this](const auto &item) {
+                    emit pcmDecoded(item.data, item.rtp);
+                });
+            if (overflow) mediaCount("decode", objectName(), "pcm_overflow");
         }
 
         av_frame_unref(m_decodedFrame);

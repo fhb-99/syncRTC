@@ -1,3 +1,4 @@
+#include "media/mediadiagnostics.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -5,6 +6,8 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QTimer>
 
 #ifdef Q_OS_ANDROID
 #include <QPermissions>
@@ -22,6 +25,28 @@
 int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
+    QString logDirectory;
+#ifdef Q_OS_ANDROID
+    logDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/diagnostics";
+#else
+    logDirectory = QCoreApplication::applicationDirPath() + "/logs";
+    if (!QDir().mkpath(logDirectory))
+        logDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/diagnostics";
+#endif
+    initializeMediaDiagnostics(logDirectory, QStringLiteral(SYNCRTC_DIAGNOSTIC_BUILD));
+    QTimer diagnosticTimer;
+    diagnosticTimer.setInterval(1000);
+    QObject::connect(&diagnosticTimer, &QTimer::timeout, &app, flushMediaDiagnostics);
+    diagnosticTimer.start();
+    qInfo() << "[diag-app-state] state=" << int(app.applicationState());
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app,
+                     [](Qt::ApplicationState state) {
+        qInfo() << "[diag-app-state] state=" << int(state);
+    });
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [] {
+        flushMediaDiagnostics();
+        qInfo() << "[diag-quit] graceful=true";
+    });
 
 #ifdef Q_OS_ANDROID
     // Android 6.0 及以上需要在运行时申请摄像头和麦克风权限。
@@ -93,6 +118,17 @@ int main(int argc, char *argv[])
     ContactsController contactsController(&currentUser, &clientSession);
     MediaController mediaController;
     realtimeController.setMediaController(&mediaController);
+    auto *recovery = realtimeController.recoveryController();
+    QObject::connect(recovery, &RecoveryController::stateChanged, &app, [recovery] {
+        qInfo() << "[diag-recovery] ready=" << recovery->ready()
+                << "recovering=" << recovery->recovering() << "status=" << recovery->statusText();
+    });
+    QObject::connect(TcpMgr::GetInstance().get(), &TcpMgr::signal_connection_lost, &app, [] {
+        qInfo() << "[diag-tcp-lost]";
+    });
+    QObject::connect(TcpMgr::GetInstance().get(), &TcpMgr::signal_connect_success, &app, [](bool success) {
+        qInfo() << "[diag-tcp-connect] success=" << success;
+    });
     QObject::connect(authController.GetLoginControll(), &LoginController::serverPrepared,
                      realtimeController.recoveryController(), &RecoveryController::setServer);
     QObject::connect(&app, &QCoreApplication::aboutToQuit,
@@ -117,6 +153,7 @@ int main(int argc, char *argv[])
         []() { QCoreApplication::exit(-1); },
         Qt::QueuedConnection);
     engine.loadFromModule("rtc_client", "Main");
+    qInfo() << "[diag-ui-root] count=" << engine.rootObjects().size();
 
     return app.exec();
 }

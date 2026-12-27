@@ -20,6 +20,7 @@
 class VideoEncodeWorker : public QObject
 {
     Q_OBJECT
+    friend struct VideoTimingTestAccess;
 public:
     explicit VideoEncodeWorker(QObject *parent = nullptr);
     ~VideoEncodeWorker() override;
@@ -39,17 +40,17 @@ private slots:
     void processNextFrame();
 
 private:
-    QVector<QByteArray> packetizeH264Frame(const QByteArray &h264Frame);
-    void processVideoFrame(const QVideoFrame &frame);
-    void sendVideoFrame(AVFrame *frame);
+    QVector<QByteArray> packetizeH264Frame(const QByteArray &h264Frame, quint32 rtpTimestamp);
+    void processVideoFrame(const QVideoFrame &frame, qint64 capturedUs);
+    void sendVideoFrame(AVFrame *frame, qint64 capturedUs);
 
     AVCodecContext *m_videoCodecCtx = nullptr;
     AVPacket *m_videoPacket = nullptr;
     AVFrame *m_videoFrame = nullptr;
     SwsContext *m_swsContext = nullptr;
     bool m_videoStarted = false;
-    int64_t m_videoPts = 0;
-    quint32 m_videoTimestamp = 0;
+    qint64 m_firstCaptureUs = -1;
+    int64_t m_lastVideoPts = -1;
 
     std::shared_ptr<rtc::RtpPacketizationConfig> m_videoRtpConfig;
     std::shared_ptr<rtc::H264RtpPacketizer> m_videoPacketizer;
@@ -59,6 +60,7 @@ private:
     // 只有一个 processNextFrame 事件排在工作线程事件队列中，从而避免 Qt 事件无限增长。
     std::mutex m_frameMutex;
     QVideoFrame m_pendingFrame;
+    qint64 m_pendingCaptureUs = 0;
     bool m_frameScheduled = false;
     std::atomic_bool m_acceptingFrames = false;
 };

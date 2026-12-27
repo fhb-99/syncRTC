@@ -1,3 +1,4 @@
+#include "mediadiagnostics.h"
 #include "mediadevicecapture.h"
 
 #include <QAudioDevice>
@@ -30,10 +31,12 @@ bool MediaDeviceCapture::startCamera()
 
     QCameraDevice device;
 #ifdef Q_OS_ANDROID
-    // Android 会议采集固定使用后置摄像头，不回退到前置摄像头。
+    // Android 默认选择屏幕同侧的自拍摄像头；没有前摄时提示失败，不静默拍摄背面环境。
     const auto videoInputs = QMediaDevices::videoInputs();
     for (const QCameraDevice &candidate : videoInputs) {
-        if (candidate.position() == QCameraDevice::BackFace) {
+        qInfo() << "[media-camera-device] position=" << int(candidate.position())
+                << "description=" << candidate.description();
+        if (candidate.position() == QCameraDevice::FrontFace) {
             device = candidate;
             break;
         }
@@ -42,15 +45,31 @@ bool MediaDeviceCapture::startCamera()
     device = QMediaDevices::defaultVideoInput();
 #endif
     if (device.isNull()) {
-        qWarning() << "No rear camera device available";
+        qWarning() << "[media-camera-error] No front camera device available";
         return false;
     }
 
     m_videoSink = std::make_unique<QVideoSink>();
     connect(m_videoSink.get(), &QVideoSink::videoFrameChanged,
-            this, &MediaDeviceCapture::videoFrameCaptured);
+            this, [this](const QVideoFrame &frame) {
+        mediaCount("capture", "local", "frames");
+        mediaValue("capture", "local", "width", frame.width());
+        mediaValue("capture", "local", "height", frame.height());
+        mediaValue("capture", "local", "pixel_format", int(frame.pixelFormat()));
+        mediaValue("capture", "local", "capture_pts_us", frame.startTime());
+        emit videoFrameCaptured(frame);
+    });
 
+    qInfo() << "[media-camera-selected] position=" << int(device.position())
+            << "description=" << device.description();
     m_camera = std::make_unique<QCamera>(device);
+    connect(m_camera.get(), &QCamera::errorOccurred, this,
+            [](QCamera::Error error, const QString &message) {
+        qWarning() << "[media-camera-error] code=" << int(error) << "message=" << message;
+    });
+    connect(m_camera.get(), &QCamera::activeChanged, this, [](bool active) {
+        qInfo() << "[media-camera-active] active=" << active;
+    });
     m_captureSession->setCamera(m_camera.get());
     m_captureSession->setVideoSink(m_videoSink.get());
 
@@ -66,6 +85,7 @@ void MediaDeviceCapture::stopCamera()
         return;
     }
 
+    qInfo() << "[media-camera-stop]";
     m_camera->stop();
     m_captureSession->setCamera(nullptr);
     m_captureSession->setVideoSink(nullptr);

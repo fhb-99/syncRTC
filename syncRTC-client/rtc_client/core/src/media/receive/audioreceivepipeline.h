@@ -1,6 +1,7 @@
 #ifndef AUDIORECEIVEPIPELINE_H
 #define AUDIORECEIVEPIPELINE_H
 
+#include "remotetrack.h"
 #include <QByteArray>
 #include <QObject>
 #include <QtGlobal>
@@ -18,7 +19,8 @@ public:
     explicit AudioReceivePipeline(QObject *parent = nullptr);
     ~AudioReceivePipeline() override;
 
-    void receiveEncodedFrame(const QByteArray &frame, quint32 rtpTimestamp);
+    void receiveEncodedFrame(const QByteArray &frame, quint32 rtpTimestamp,
+                             const RemoteTrackPtr &track = {});
 
 signals:
     // 输出格式与当前采集端保持一致：48000Hz、单声道、S16 交错 PCM。
@@ -30,6 +32,7 @@ private:
     {
         QByteArray data;
         quint32 rtpTimestamp = 0;
+        RemoteTrackPtr track;
     };
 
     void decodeLoop();
@@ -40,6 +43,8 @@ private:
     struct AVFrame *m_decodedFrame = nullptr;
     struct SwrContext *m_resampleContext = nullptr;
 
+    RemoteTrackPtr m_decoderTrack;
+    DecodedQueue<QByteArray> m_decoded;
     std::thread m_decodeThread;
     std::mutex m_queueMutex;
     std::condition_variable m_queueCondition;

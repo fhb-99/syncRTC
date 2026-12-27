@@ -1,6 +1,7 @@
 #ifndef MEDIACONTROLLER_H
 #define MEDIACONTROLLER_H
 
+#include "receive/remotetrack.h"
 #include <QObject>
 #include <QString>
 #include <QVideoFrame>
@@ -57,14 +58,11 @@ signals:
     void remoteVideoFrameReady(int publisherUid, const QVideoFrame &frame);
 
 private:
-    void slotLocalOfferReady(const QString &meetingId, const QString &sdp);
-    void slotLocalAnswerReady(const QString &meetingId, const QString &sdp);
+    void slotLocalOfferReady(const QString &meetingId, const QString &sdp, quint64 generation);
+    void slotLocalAnswerReady(const QString &meetingId, const QString &sdp, quint64 generation);
     void slotLocalCandidateReady(const QString &meetingId, const QString &candidate,
-                                 const QString &mid);
-    void slotRemoteVideoEncodedFrameReady(int publisherUid, const QByteArray &frame,
-                                           quint32 rtpTimestamp);
-    void slotRemoteAudioEncodedFrameReady(int publisherUid, const QByteArray &frame,
-                                           quint32 rtpTimestamp);
+                                 const QString &mid, quint64 generation);
+    void slotRemoteTrackReady(const RemoteTrackPtr &track);
     void slotAudioPcmDataCaptured(const QByteArray &pcmData);
     void slotVideoFrameCaptured(const QVideoFrame &frame);
     RemoteMediaReceiver *receiverFor(int publisherUid);
@@ -80,7 +78,8 @@ private:
     std::unordered_map<int, std::unique_ptr<RemoteMediaReceiver>> m_remoteReceivers;
     bool m_cameraEnabled = false;
     bool m_microphoneEnabled = false;
-    // 停止后丢弃已排队的旧信令和远端帧；自动重建与完整媒体代次另行实现。
+    // 同一会议内重开摄像头复用 PC，仅在建立新 PC 时递增。
+    quint64 m_mediaGeneration = 0;
     bool m_mediaStopped = true;
 };
 

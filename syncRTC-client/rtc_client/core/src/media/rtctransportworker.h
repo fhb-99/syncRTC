@@ -2,6 +2,7 @@
 #define RTCTRANSPORTWORKER_H
 
 #include <QByteArray>
+#include "receive/remotetrack.h"
 #include <QObject>
 #include <QQueue>
 #include <QString>
@@ -17,6 +18,7 @@ class MediaSession;
 class RtcTransportWorker : public QObject
 {
     Q_OBJECT
+    friend struct VideoTimingTestAccess;
 public:
     explicit RtcTransportWorker(QObject *parent = nullptr);
     ~RtcTransportWorker() override;
@@ -39,14 +41,11 @@ private slots:
     void processPendingRtp();
 
 signals:
-    void localOfferReady(const QString &meetingId, const QString &sdp);
-    void localAnswerReady(const QString &meetingId, const QString &sdp);
+    void localOfferReady(const QString &meetingId, const QString &sdp, quint64 generation);
+    void localAnswerReady(const QString &meetingId, const QString &sdp, quint64 generation);
     void localCandidateReady(const QString &meetingId, const QString &candidate,
-                             const QString &mid);
-    void remoteVideoEncodedFrameReady(int publisherUid, const QByteArray &frame,
-                                      quint32 rtpTimestamp);
-    void remoteAudioEncodedFrameReady(int publisherUid, const QByteArray &frame,
-                                      quint32 rtpTimestamp);
+                             const QString &mid, quint64 generation);
+    void remoteTrackReady(const RemoteTrackPtr &track);
 
 private:
     // 视频按完整 Access Unit 入队，丢帧时不会只丢掉 FU-A 的其中一个分片。

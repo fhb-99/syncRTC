@@ -1,4 +1,6 @@
+#include "../mediadiagnostics.h"
 #include "remotevideorenderer.h"
+#include <QDebug>
 
 #include <QVideoSink>
 
@@ -32,6 +34,7 @@ void RemoteVideoRenderer::unbindLocalVideoSink(QVideoSink *sink)
 
 void RemoteVideoRenderer::bindRemoteVideoSink(int publisherUid, QVideoSink *sink)
 {
+    qInfo() << "[media-sink-bind] uid=" << publisherUid << "valid=" << bool(sink);
     m_remoteVideoSinks.insert(publisherUid, sink);
 
     const auto frame = m_latestRemoteFrames.constFind(publisherUid);
@@ -46,6 +49,7 @@ void RemoteVideoRenderer::unbindRemoteVideoSink(int publisherUid, QVideoSink *si
 {
     const auto currentSink = m_remoteVideoSinks.constFind(publisherUid);
     if (currentSink != m_remoteVideoSinks.cend() && currentSink.value() == sink) {
+        qInfo() << "[media-sink-unbind] uid=" << publisherUid;
         m_remoteVideoSinks.remove(publisherUid);
         m_latestRemoteFrames.remove(publisherUid);
     }
@@ -67,12 +71,20 @@ void RemoteVideoRenderer::renderLocalFrame(const QVideoFrame &frame)
 void RemoteVideoRenderer::renderRemoteFrame(int publisherUid, const QVideoFrame &frame)
 {
     // QVideoFrame 使用共享数据，保存最后一帧不会再次复制完整的 YUV 平面。
+    mediaCount("display", QString::number(publisherUid), "frames");
     m_latestRemoteFrames.insert(publisherUid, frame);
 
     const auto sink = m_remoteVideoSinks.constFind(publisherUid);
     if (sink != m_remoteVideoSinks.cend() && sink.value()) {
+        mediaCount("display", QString::number(publisherUid), "sink_submitted");
         sink.value()->setVideoFrame(frame);
     }
+}
+
+void RemoteVideoRenderer::clearRemoteFrame(int publisherUid)
+{
+    m_latestRemoteFrames.remove(publisherUid);
+    if (auto sink = m_remoteVideoSinks.value(publisherUid)) sink->setVideoFrame(QVideoFrame());
 }
 
 void RemoteVideoRenderer::clearLocalFrame()

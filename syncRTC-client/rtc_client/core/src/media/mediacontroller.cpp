@@ -1,3 +1,4 @@
+#include "mediadiagnostics.h"
 #include "mediacontroller.h"
 
 #include "audioencodeworker.h"
@@ -56,11 +57,8 @@ MediaController::MediaController(QObject *parent)
     connect(m_rtcTransportWorker, &RtcTransportWorker::localCandidateReady,
             this, &MediaController::slotLocalCandidateReady);
 
-    // 得到其他用户的音视频数据
-    connect(m_rtcTransportWorker, &RtcTransportWorker::remoteVideoEncodedFrameReady,
-            this, &MediaController::slotRemoteVideoEncodedFrameReady);
-    connect(m_rtcTransportWorker, &RtcTransportWorker::remoteAudioEncodedFrameReady,
-            this, &MediaController::slotRemoteAudioEncodedFrameReady);
+    connect(m_rtcTransportWorker, &RtcTransportWorker::remoteTrackReady,
+            this, &MediaController::slotRemoteTrackReady);
 
     // 本地采集到的原始视频帧数据直接渲染
     connect(m_deviceCapture.get(), &MediaDeviceCapture::videoFrameCaptured,
@@ -182,9 +180,9 @@ bool MediaController::applyMediaCandidate(const QJsonObject &json)
     return true;
 }
 
-void MediaController::slotLocalOfferReady(const QString &meetingId, const QString &sdp)
+void MediaController::slotLocalOfferReady(const QString &meetingId, const QString &sdp, quint64 generation)
 {
-    if (m_mediaStopped) return;
+    if (m_mediaStopped || generation != m_mediaGeneration) return;
     qInfo().noquote() << "[local-offer-send]"
                       << "meeting=" << meetingId
                       << "sdp_bytes=" << sdp.toUtf8().size()
@@ -205,9 +203,9 @@ void MediaController::slotLocalOfferReady(const QString &meetingId, const QStrin
         ID_MEDIA_OFFER_REQUEST, QJsonDocument(request).toJson(QJsonDocument::Compact));
 }
 
-void MediaController::slotLocalAnswerReady(const QString &meetingId, const QString &sdp)
+void MediaController::slotLocalAnswerReady(const QString &meetingId, const QString &sdp, quint64 generation)
 {
-    if (m_mediaStopped) return;
+    if (m_mediaStopped || generation != m_mediaGeneration) return;
     QJsonObject request;
     request["meeting_id"] = meetingId;
     request["type"] = QStringLiteral("answer");
@@ -221,9 +219,9 @@ void MediaController::slotLocalAnswerReady(const QString &meetingId, const QStri
 
 void MediaController::slotLocalCandidateReady(const QString &meetingId,
                                               const QString &candidate,
-                                              const QString &mid)
+                                              const QString &mid, quint64 generation)
 {
-    if (m_mediaStopped) return;
+    if (m_mediaStopped || generation != m_mediaGeneration) return;
     QJsonObject request;
     request["meeting_id"] = meetingId;
     request["candidate"] = candidate;
@@ -248,24 +246,19 @@ RemoteMediaReceiver *MediaController::receiverFor(int publisherUid)
     return receiver->second.get();
 }
 
-void MediaController::slotRemoteVideoEncodedFrameReady(int publisherUid,
-                                                       const QByteArray &frame,
-                                                       quint32 rtpTimestamp)
+void MediaController::slotRemoteTrackReady(const RemoteTrackPtr &track)
 {
-    if (m_mediaStopped) return;
-    // MediaSession 的 onFrame 回调来自 libdatachannel 收包线程。
-    // 该信号通过 Qt 自动队列连接回到 MediaController 所在线程，再按发布者找到接收链路。
-    receiverFor(publisherUid)->receiveVideoFrame(frame, rtpTimestamp);
-}
-
-void MediaController::slotRemoteAudioEncodedFrameReady(int publisherUid,
-                                                        const QByteArray &frame,
-                                                        quint32 rtpTimestamp)
-{
-    if (m_mediaStopped) return;
-    // 同一个发布者的音频和视频进入同一个 RemoteMediaReceiver，解码后再汇入其中的
-    // AvSyncScheduler。这样每位成员都只使用自己的音频时钟调度自己的视频画面。
-    receiverFor(publisherUid)->receiveAudioFrame(frame, rtpTimestamp);
+    if (m_mediaStopped || !track) return;
+    if (!track->active) {
+        // 旧 Track 关闭事件可能比新 Track 到得晚，仅收回仍绑定这条 Track 的画面。
+        const auto it = m_remoteReceivers.find(track->uid);
+        if (it != m_remoteReceivers.end() && it->second->closeTrack(track) && track->video)
+            m_videoRenderer->clearRemoteFrame(track->uid);
+        return;
+    }
+    auto *receiver = receiverFor(track->uid);
+    if (receiver->receiveTrack(track) && track->video)
+        m_videoRenderer->clearRemoteFrame(track->uid);
 }
 
 void MediaController::slotAudioPcmDataCaptured(const QByteArray &pcmData)
@@ -282,6 +275,7 @@ void MediaController::slotVideoFrameCaptured(const QVideoFrame &frame)
 
 void MediaController::requestOpenCamera(const QString &meetingId)
 {
+    qInfo() << "[media-camera-request] open=true meeting=" << meetingId << "already_enabled=" << m_cameraEnabled;
     if (m_cameraEnabled) {
         return;
     }
@@ -299,6 +293,7 @@ void MediaController::requestOpenCamera(const QString &meetingId)
 
     // 创建媒体会话并打开视频发送资格。阻塞等待仅覆盖一次会话初始化，不让首帧落到未创建
     // Track 的旧发送链路；SDP/ICE 仍然由信号异步交给主线程和 TcpMgr。
+    if (m_mediaStopped) ++m_mediaGeneration;
     m_mediaStopped = false;
     RtcTransportWorker *transportWorker = m_rtcTransportWorker;
     QMetaObject::invokeMethod(transportWorker, [transportWorker, meetingId]() {
@@ -376,6 +371,7 @@ void MediaController::requestCloseMicrophone()
 
 void MediaController::requestStopAll()
 {
+    qInfo() << "[media-stop-all] receivers=" << m_remoteReceivers.size();
     m_mediaStopped = true;
     // 两个编码线程停止确认后才释放 PeerConnection，避免它们继续向已关闭的传输线程提交 RTP。
     QMetaObject::invokeMethod(m_videoEncodeWorker, &VideoEncodeWorker::stop,
